@@ -1,0 +1,360 @@
+import json
+from pathlib import Path
+import streamlit as st
+from stage1_intake import run_stage1_intake
+from stage2_extract import run_stage2_extract
+from stage3_match import get_po_total, run_stage3_match
+from stage4_validate import run_stage4_validate
+from stage5_decision import log_run_to_history, run_stage5_decision
+
+st.set_page_config(
+    page_title="Accounts Payable | Invoice Processing Workbench",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 2.5rem;
+        max-width: 1340px;
+    }
+    .header-sub {
+        color: #5f6368;
+        font-size: 0.92rem;
+        margin-top: -0.6rem;
+        margin-bottom: 1.5rem;
+    }
+    .section-label {
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #5f6368;
+        margin-bottom: 0.4rem;
+        margin-top: 0.9rem;
+    }
+    .telemetry-card {
+        border: 1px solid #e0e3e7;
+        border-radius: 6px;
+        padding: 1rem 1.2rem;
+        background-color: #fafbfc;
+        margin-bottom: 0.9rem;
+    }
+    .decision-card-pass {
+        border: 1px solid #ceead6;
+        border-left: 4px solid #137333;
+        border-radius: 6px;
+        padding: 1rem 1.2rem;
+        background-color: #f4fbf6;
+        margin-bottom: 0.9rem;
+    }
+    .decision-card-warn {
+        border: 1px solid #feefc3;
+        border-left: 4px solid #b06000;
+        border-radius: 6px;
+        padding: 1rem 1.2rem;
+        background-color: #fffdf5;
+        margin-bottom: 0.9rem;
+    }
+    .decision-card-fail {
+        border: 1px solid #fad2cf;
+        border-left: 4px solid #c5221f;
+        border-radius: 6px;
+        padding: 1rem 1.2rem;
+        background-color: #fef7f6;
+        margin-bottom: 0.9rem;
+    }
+    .badge {
+        display: inline-block;
+        padding: 0.22rem 0.6rem;
+        font-size: 0.76rem;
+        font-weight: 600;
+        border-radius: 4px;
+        letter-spacing: 0.03em;
+    }
+    .badge-pass { background-color: #e6f4ea; color: #137333; border: 1px solid #ceead6; }
+    .badge-warn { background-color: #fef7e0; color: #b06000; border: 1px solid #feefc3; }
+    .badge-fail { background-color: #fce8e6; color: #c5221f; border: 1px solid #fad2cf; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown("### Accounts Payable — Invoice Processing Workbench")
+st.markdown(
+    '<div class="header-sub">Automated 2-Way PO Matching, Policy Verification & Exception Routing</div>',
+    unsafe_allow_html=True,
+)
+
+SAMPLES = {
+    "Case 01: Standard Match (Apex Cloud)": "sample_invoices/1_happy_path_apex_cloud.pdf",
+    "Case 02: Partial Delivery (Northstar)": "sample_invoices/2_partial_delivery_northstar.pdf",
+    "Case 03: Surcharge Variance (Metro)": "sample_invoices/3_hidden_surcharge_metro.pdf",
+    "Case 04: Scanned Duplicate (Summit)": "sample_invoices/4_scanned_duplicate_summit.pdf",
+}
+
+if "selected_file" not in st.session_state:
+    st.session_state.selected_file = None
+if "extract_cache" not in st.session_state:
+    st.session_state.extract_cache = {}
+if "manual_overrides" not in st.session_state:
+    st.session_state.manual_overrides = {}
+
+st.markdown('<div class="section-label">Document Source</div>', unsafe_allow_html=True)
+cols = st.columns(4)
+for idx, (label, path_str) in enumerate(SAMPLES.items()):
+    if cols[idx].button(label, use_container_width=True):
+        p = Path(path_str)
+        if p.exists():
+            st.session_state.selected_file = (p.name, p.read_bytes())
+
+uploaded = st.file_uploader(
+    "Upload vendor invoice PDF (max 10 MB)",
+    type=["pdf"],
+    label_visibility="collapsed",
+)
+if uploaded is not None:
+    st.session_state.selected_file = (uploaded.name, uploaded.getvalue())
+
+st.divider()
+
+if st.session_state.selected_file is None:
+    st.caption("Select a benchmark invoice case above or upload a PDF document to initiate intake.")
+else:
+    filename, file_bytes = st.session_state.selected_file
+    packet, error = run_stage1_intake(filename, file_bytes)
+
+    if error:
+        st.error(f"Intake Validation Failed: {error}")
+    else:
+        left_col, right_col = st.columns([1.05, 1.1], gap="large")
+
+        with left_col:
+            st.markdown('<div class="section-label">Source Document</div>', unsafe_allow_html=True)
+            st.pdf(file_bytes, height=900)
+
+        with right_col:
+            # --- STAGE 1 ---
+            st.markdown('<div class="section-label">Stage 1 — Ingestion & Structural Check</div>', unsafe_allow_html=True)
+
+            mode_badge = (
+                '<span class="badge badge-pass">NATIVE TEXT</span>'
+                if packet.doc_mode == "NATIVE_TEXT"
+                else '<span class="badge badge-warn">SCANNED IMAGE — VISION OCR</span>'
+            )
+
+            st.markdown(
+                f"""
+                <div class="telemetry-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                        <span style="font-weight:600; font-size:0.93rem;">{packet.filename}</span>
+                        {mode_badge}
+                    </div>
+                    <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
+                        <tr><td style="color:#5f6368; padding:2px 0;">Run ID</td><td style="font-family:monospace; text-align:right;">{packet.run_id}</td></tr>
+                        <tr><td style="color:#5f6368; padding:2px 0;">Size / Density</td><td style="text-align:right;">{packet.file_size_kb} KB &middot; {packet.page_count} pg &middot; {packet.extracted_char_count} chars</td></tr>
+                        <tr><td style="color:#5f6368; padding:2px 0;">SHA-256 Digest</td><td style="font-family:monospace; text-align:right;">{packet.sha256_hash[:20]}...</td></tr>
+                    </table>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            if packet.is_exact_duplicate:
+                st.markdown(
+                    f'<span class="badge badge-fail">REJECTED — BINARY DUPLICATE ({packet.duplicate_run_id})</span>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                # --- STAGE 2 ---
+                st.markdown('<div class="section-label">Stage 2 — Multimodal Structured Extraction</div>', unsafe_allow_html=True)
+
+                if packet.sha256_hash not in st.session_state.extract_cache:
+                    with st.spinner("Running Gemini 2.5 Flash structured extraction..."):
+                        ext_res, ext_err = run_stage2_extract(packet)
+                        if ext_res is not None:
+                            st.session_state.extract_cache[packet.sha256_hash] = ext_res
+                else:
+                    ext_res, ext_err = st.session_state.extract_cache[packet.sha256_hash], None
+
+                if ext_err:
+                    st.error(ext_err)
+                elif ext_res:
+                    inv = ext_res.invoice
+                    conf_pct = int(inv.confidence_score * 100)
+                    conf_class = "badge-pass" if conf_pct >= 90 else "badge-warn"
+                    po_display = inv.po_number if inv.po_number else "MISSING"
+
+                    st.markdown(
+                        f"""
+                        <div class="telemetry-card">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                                <span style="font-weight:600; font-size:0.95rem;">{inv.vendor_name}</span>
+                                <span class="badge {conf_class}">CONFIDENCE {conf_pct}% &middot; {ext_res.latency_ms}ms</span>
+                            </div>
+                            <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
+                                <tr><td style="color:#5f6368; padding:2px 0;">Invoice Number</td><td style="font-family:monospace; text-align:right;">{inv.invoice_number}</td></tr>
+                                <tr><td style="color:#5f6368; padding:2px 0;">Invoice Date</td><td style="text-align:right;">{inv.invoice_date or "N/A"}</td></tr>
+                                <tr><td style="color:#5f6368; padding:2px 0;">PO Reference</td><td style="font-family:monospace; text-align:right;">{po_display}</td></tr>
+                                <tr><td style="color:#5f6368; padding:2px 0;">Subtotal / Tax / Total</td><td style="font-weight:600; text-align:right;">${inv.subtotal:,.2f} / ${inv.tax_amount:,.2f} / ${inv.total_amount:,.2f}</td></tr>
+                            </table>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                    line_rows = [
+                        {
+                            "Description": item.description,
+                            "Qty": item.quantity,
+                            "Unit Price": f"${item.unit_price:,.2f}",
+                            "Line Total": f"${item.line_total:,.2f}",
+                        }
+                        for item in inv.line_items
+                    ]
+                    st.dataframe(line_rows, use_container_width=True, hide_index=True)
+
+                    # --- STAGE 3 ---
+                    st.markdown('<div class="section-label">Stage 3 — ERP PO Matching & Deduplication</div>', unsafe_allow_html=True)
+                    match_res, match_err = run_stage3_match(inv)
+
+                    if match_err:
+                        st.error(match_err)
+                    elif match_res:
+                        if match_res.is_semantic_duplicate:
+                            match_badge = '<span class="badge badge-fail">DUPLICATE INVOICE DETECTED</span>'
+                        elif match_res.po_found and match_res.po_status == "OPEN" and match_res.vendor_verified:
+                            match_badge = f'<span class="badge badge-pass">PO MATCHED &middot; {match_res.match_method}</span>'
+                        elif match_res.po_found:
+                            match_badge = f'<span class="badge badge-warn">PO {match_res.po_status} &middot; REVIEW</span>'
+                        else:
+                            match_badge = '<span class="badge badge-fail">NO MATCHING PO</span>'
+
+                        matched_po_num = match_res.matched_po.get("po_number") if match_res.matched_po else "N/A"
+                        matched_po_amt = f"${get_po_total(match_res.matched_po):,.2f}" if match_res.matched_po else "N/A"
+                        vendor_sim_pct = f"{int(match_res.vendor_match_score * 100)}%" if match_res.po_found else "N/A"
+
+                        st.markdown(
+                            f"""
+                            <div class="telemetry-card">
+                                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                                    <span style="font-weight:600; font-size:0.93rem;">ERP Ledger Cross-Reference</span>
+                                    {match_badge}
+                                </div>
+                                <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
+                                    <tr><td style="color:#5f6368; padding:2px 0;">Matched ERP PO</td><td style="font-family:monospace; text-align:right;">{matched_po_num} ({match_res.po_status or "N/A"})</td></tr>
+                                    <tr><td style="color:#5f6368; padding:2px 0;">Authorized PO Total</td><td style="font-weight:600; text-align:right;">{matched_po_amt}</td></tr>
+                                    <tr><td style="color:#5f6368; padding:2px 0;">Vendor Identity Score</td><td style="text-align:right;">{vendor_sim_pct}</td></tr>
+                                </table>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+
+                        if match_res.duplicate_reason:
+                            st.error(f"Duplicate Alert: {match_res.duplicate_reason}")
+
+                        # --- STAGE 4 ---
+                        st.markdown('<div class="section-label">Stage 4 — Financial & Policy Audit</div>', unsafe_allow_html=True)
+                        val_res, val_err = run_stage4_validate(inv, match_res)
+
+                        if val_err:
+                            st.error(val_err)
+                        elif val_res:
+                            all_passed = all(c.passed for c in val_res.checks)
+                            has_fail = any(c.severity == "FAIL" for c in val_res.checks)
+
+                            if all_passed:
+                                val_badge = '<span class="badge badge-pass">ALL POLICY CHECKS PASSED</span>'
+                            elif has_fail:
+                                val_badge = '<span class="badge badge-fail">POLICY VIOLATION</span>'
+                            else:
+                                val_badge = '<span class="badge badge-warn">EXCEPTION DETECTED</span>'
+
+                            check_rows_html = ""
+                            for chk in val_res.checks:
+                                icon = "&#10003;" if chk.severity == "PASS" else ("&#9888;" if chk.severity == "WARN" else "&#10005;")
+                                color = "#137333" if chk.severity == "PASS" else ("#b06000" if chk.severity == "WARN" else "#c5221f")
+                                check_rows_html += (
+                                    f'<tr><td style="padding:4px 0; font-weight:500; color:{color};">{icon} {chk.rule_name}</td>'
+                                    f'<td style="padding:4px 0; text-align:right; color:#3c4043; font-size:0.81rem;">{chk.detail}</td></tr>'
+                                )
+
+                            st.markdown(
+                                f"""
+                                <div class="telemetry-card">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                                        <span style="font-weight:600; font-size:0.93rem;">2-Way Audit &amp; Tolerance Rules</span>
+                                        {val_badge}
+                                    </div>
+                                    <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
+                                        {check_rows_html}
+                                    </table>
+                                </div>
+                                """,
+                                unsafe_allow_html=True,
+                            )
+
+                            # --- STAGE 5 ---
+                            st.markdown('<div class="section-label">Stage 5 — Autonomous Routing & Disposition</div>', unsafe_allow_html=True)
+                            decision = run_stage5_decision(packet, inv, match_res, val_res)
+
+                            # Apply any manual reviewer override in current session
+                            if packet.sha256_hash in st.session_state.manual_overrides:
+                                decision = st.session_state.manual_overrides[packet.sha256_hash]
+
+                            if decision.status == "AUTO-APPROVED":
+                                d_card = "decision-card-pass"
+                                d_badge = "badge-pass"
+                            elif decision.status == "HOLD FOR REVIEW":
+                                d_card = "decision-card-warn"
+                                d_badge = "badge-warn"
+                            else:
+                                d_card = "decision-card-fail"
+                                d_badge = "badge-fail"
+
+                            st.markdown(
+                                f"""
+                                <div class="{d_card}">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.55rem;">
+                                        <span style="font-weight:600; font-size:0.95rem;">Final Disposition</span>
+                                        <span class="badge {d_badge}">{decision.status}</span>
+                                    </div>
+                                    <div style="font-size:0.84rem; color:#202124; margin-bottom:0.45rem;">{decision.decision_reason}</div>
+                                    <div style="font-size:0.79rem; color:#5f6368;">Routing Queue: <strong>{decision.routing_queue}</strong></div>
+                                </div>
+                                """,
+                                unsafe_allow_html=True,
+                            )
+
+                            # Human-in-the-loop actions & Audit Log persistence
+                            act1, act2, act3 = st.columns(3)
+                            if act1.button("Approve & Post to ERP", use_container_width=True):
+                                decision.status = "AUTO-APPROVED"
+                                decision.routing_queue = "ERP Payment Scheduled (Manual Sign-Off)"
+                                decision.decision_reason = f"Manually approved by AP Analyst ({packet.run_id})."
+                                st.session_state.manual_overrides[packet.sha256_hash] = decision
+                                log_run_to_history(packet, inv, decision, override_by="AP_ANALYST")
+                                st.rerun()
+
+                            if act2.button("Reject Invoice", use_container_width=True):
+                                decision.status = "REJECTED"
+                                decision.routing_queue = "Vendor Rejection Notice"
+                                decision.decision_reason = f"Manually rejected by AP Analyst ({packet.run_id})."
+                                st.session_state.manual_overrides[packet.sha256_hash] = decision
+                                log_run_to_history(packet, inv, decision, override_by="AP_ANALYST")
+                                st.rerun()
+
+                            if act3.button("Record Audit Log", use_container_width=True):
+                                log_run_to_history(packet, inv, decision)
+                                st.toast(f"Saved {packet.run_id} to data/run_history.json")
+
+                    with st.expander("View Raw Structured JSON & Audit Ledger"):
+                        st.json(inv.model_dump())
+                        hist_path = Path("data/run_history.json")
+                        if hist_path.exists():
+                            st.caption("Persisted Audit History (data/run_history.json)")
+                            st.json(json.loads(hist_path.read_text()))

@@ -1,0 +1,7 @@
+streamlit[pdf]
+google-genai
+pydantic
+pypdf
+reportlab
+pillow
+python-dotenv

@@ -1,0 +1,14 @@
+[
+  {
+    "run_id": "RUN-20261119-001",
+    "timestamp": "2026-11-19 10:14:22",
+    "filename": "summit_chairs_original.pdf",
+    "sha256_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "vendor_name": "Summit Office Supply Ltd",
+    "invoice_number": "INV-SOS-3391",
+    "po_number": "PO-2026-112",
+    "total_amount": 1728.0,
+    "status": "AUTO-APPROVED",
+    "decision_reason": "Exact 2-way match against PO-2026-112 within $0.00 tolerance."
+  }
+]
