@@ -1,0 +1,59 @@
+[
+  {
+    "vendor_id": "VND-1001",
+    "legal_name": "Apex Cloud Services Inc.",
+    "aliases": [
+      "Apex Cloud",
+      "Apex Cloud Services"
+    ],
+    "verified_currency": "USD",
+    "verified_iban": "US64SVBKUS6S3300958879",
+    "verified_swift": "SVBKUS6S",
+    "status": "ACTIVE"
+  },
+  {
+    "vendor_id": "VND-1002",
+    "legal_name": "Northstar Logistics Corp",
+    "aliases": [
+      "Northstar Logistics",
+      "Northstar Freight"
+    ],
+    "verified_currency": "USD",
+    "verified_iban": "US89CHASUS330011223344",
+    "verified_swift": "CHASUS33",
+    "status": "ACTIVE"
+  },
+  {
+    "vendor_id": "VND-1003",
+    "legal_name": "Metro Packaging Co.",
+    "aliases": [
+      "Metro Packaging"
+    ],
+    "verified_currency": "USD",
+    "verified_iban": "US12BOFAUS3N0099887766",
+    "verified_swift": "BOFAUS3N",
+    "status": "ACTIVE"
+  },
+  {
+    "vendor_id": "VND-1004",
+    "legal_name": "Summit Office Supply Ltd",
+    "aliases": [
+      "Summit Office Supply"
+    ],
+    "verified_currency": "USD",
+    "verified_iban": "US44WFBIUS6S0055443322",
+    "verified_swift": "WFBIUS6S",
+    "status": "ACTIVE"
+  },
+  {
+    "vendor_id": "VND-1005",
+    "legal_name": "Vanguard Cyber Defense GmbH",
+    "aliases": [
+      "Vanguard Cyber Defense"
+    ],
+    "verified_currency": "USD",
+    "verified_iban": "DE44500105175407324931",
+    "verified_swift": "INGDDEFFXXX",
+    "status": "ACTIVE"
+  }
+]

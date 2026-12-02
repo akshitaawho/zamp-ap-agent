@@ -1,0 +1,42 @@
+[
+  {
+    "grn_number": "GRN-2026-801",
+    "po_number": "PO-2026-104",
+    "received_date": "2026-11-24",
+    "warehouse_location": "DAL-FC-02",
+    "items": [
+      {
+        "description": "Heavy-Duty Pallet Crates (Model X4)",
+        "received_qty": 45
+      }
+    ]
+  },
+  {
+    "grn_number": "GRN-2026-805",
+    "po_number": "PO-2026-108",
+    "received_date": "2026-11-26",
+    "warehouse_location": "DAL-FC-02",
+    "items": [
+      {
+        "description": "Custom Branded Shipping Boxes (Bundle of 500)",
+        "received_qty": 4
+      },
+      {
+        "description": "Biodegradable Void Fill Packing Peanuts",
+        "received_qty": 2
+      }
+    ]
+  },
+  {
+    "grn_number": "GRN-2026-790",
+    "po_number": "PO-2026-112",
+    "received_date": "2026-11-17",
+    "warehouse_location": "NYC-HQ-01",
+    "items": [
+      {
+        "description": "Ergonomic Mesh Task Chairs",
+        "received_qty": 5
+      }
+    ]
+  }
+]

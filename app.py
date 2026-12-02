@@ -473,8 +473,9 @@ with tab_audit:
     total_runs = len(records)
     approved_runs = sum(1 for r in records if r.get("status") in ("AUTO-APPROVED", "APPROVED"))
     blocked_runs = sum(1 for r in records if r.get("status") in ("REJECTED", "HOLD FOR REVIEW"))
+    fx_to_usd = {"USD": 1.0, "EUR": 1.08, "GBP": 1.27, "INR": 0.012}
     protected_val = sum(
-        float(r.get("total_amount", 0.0))
+        float(r.get("total_amount", 0.0)) * fx_to_usd.get((r.get("currency") or "USD").upper(), 1.0)
         for r in records
         if r.get("status") in ("REJECTED", "HOLD FOR REVIEW")
     )
@@ -494,7 +495,7 @@ with tab_audit:
         unsafe_allow_html=True,
     )
     k4.markdown(
-        f'<div class="kpi-card"><div class="kpi-title">Spend Protected</div><div class="kpi-val">${protected_val:,.2f}</div></div>',
+        f'<div class="kpi-card"><div class="kpi-title">Spend Protected (USD Eq.)</div><div class="kpi-val">${protected_val:,.2f}</div></div>',
         unsafe_allow_html=True,
     )
 

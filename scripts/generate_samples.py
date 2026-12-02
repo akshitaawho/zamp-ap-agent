@@ -3,32 +3,38 @@ import json
 from pathlib import Path
 from PIL import Image, ImageDraw
 from reportlab.lib.pagesizes import letter
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 
-def build_purchase_orders() -> None:
+def build_erp_ledgers() -> None:
     data_dir = Path("data")
     data_dir.mkdir(exist_ok=True)
 
+    # 1. Canonical Purchase Orders (with 2-Way vs 3-Way mode & cumulative drawdown state)
     purchase_orders = [
         {
             "po_number": "PO-2026-101",
             "vendor_name": "Apex Cloud Services Inc.",
             "currency": "USD",
             "status": "OPEN",
+            "match_type": "2_WAY",
             "subtotal": 4100.00,
             "tax_amount": 410.00,
             "total_amount": 4510.00,
+            "invoiced_amount": 0.00,
             "line_items": [
                 {
                     "description": "Dedicated GPU Compute Cluster (Monthly)",
                     "quantity": 2,
+                    "billed_qty": 0,
                     "unit_price": 1800.00,
                     "line_total": 3600.00,
                 },
                 {
                     "description": "Enterprise S3 Backup Storage (10TB)",
                     "quantity": 1,
+                    "billed_qty": 0,
                     "unit_price": 500.00,
                     "line_total": 500.00,
                 },
@@ -39,13 +45,16 @@ def build_purchase_orders() -> None:
             "vendor_name": "Northstar Logistics Corp",
             "currency": "USD",
             "status": "OPEN",
+            "match_type": "3_WAY",
             "subtotal": 5000.00,
             "tax_amount": 0.00,
             "total_amount": 5000.00,
+            "invoiced_amount": 0.00,
             "line_items": [
                 {
                     "description": "Heavy-Duty Pallet Crates (Model X4)",
                     "quantity": 100,
+                    "billed_qty": 0,
                     "unit_price": 50.00,
                     "line_total": 5000.00,
                 }
@@ -56,19 +65,23 @@ def build_purchase_orders() -> None:
             "vendor_name": "Metro Packaging Co.",
             "currency": "USD",
             "status": "OPEN",
+            "match_type": "3_WAY",
             "subtotal": 1200.00,
             "tax_amount": 96.00,
             "total_amount": 1296.00,
+            "invoiced_amount": 0.00,
             "line_items": [
                 {
                     "description": "Custom Branded Shipping Boxes (Bundle of 500)",
                     "quantity": 4,
+                    "billed_qty": 0,
                     "unit_price": 250.00,
                     "line_total": 1000.00,
                 },
                 {
                     "description": "Biodegradable Void Fill Packing Peanuts",
                     "quantity": 2,
+                    "billed_qty": 0,
                     "unit_price": 100.00,
                     "line_total": 200.00,
                 },
@@ -79,13 +92,16 @@ def build_purchase_orders() -> None:
             "vendor_name": "Summit Office Supply Ltd",
             "currency": "USD",
             "status": "CLOSED",
+            "match_type": "3_WAY",
             "subtotal": 1600.00,
             "tax_amount": 128.00,
             "total_amount": 1728.00,
+            "invoiced_amount": 1728.00,
             "line_items": [
                 {
                     "description": "Ergonomic Mesh Task Chairs",
                     "quantity": 5,
+                    "billed_qty": 5,
                     "unit_price": 320.00,
                     "line_total": 1600.00,
                 }
@@ -96,13 +112,16 @@ def build_purchase_orders() -> None:
             "vendor_name": "Vanguard Cyber Defense GmbH",
             "currency": "USD",
             "status": "OPEN",
+            "match_type": "2_WAY",
             "subtotal": 3200.00,
             "tax_amount": 0.00,
             "total_amount": 3200.00,
+            "invoiced_amount": 0.00,
             "line_items": [
                 {
                     "description": "Zero-Trust Endpoint Security Licenses",
                     "quantity": 10,
+                    "billed_qty": 0,
                     "unit_price": 320.00,
                     "line_total": 3200.00,
                 }
@@ -113,6 +132,107 @@ def build_purchase_orders() -> None:
     with open(data_dir / "purchase_orders.json", "w") as f:
         json.dump(purchase_orders, f, indent=2)
 
+    # 2. Warehouse Goods Receipt Notes (GRN) for 3-Way Match
+    goods_receipts = [
+        {
+            "grn_number": "GRN-2026-801",
+            "po_number": "PO-2026-104",
+            "received_date": "2026-11-24",
+            "warehouse_location": "DAL-FC-02",
+            "items": [
+                {
+                    "description": "Heavy-Duty Pallet Crates (Model X4)",
+                    "received_qty": 45,
+                }
+            ],
+        },
+        {
+            "grn_number": "GRN-2026-805",
+            "po_number": "PO-2026-108",
+            "received_date": "2026-11-26",
+            "warehouse_location": "DAL-FC-02",
+            "items": [
+                {
+                    "description": "Custom Branded Shipping Boxes (Bundle of 500)",
+                    "received_qty": 4,
+                },
+                {
+                    "description": "Biodegradable Void Fill Packing Peanuts",
+                    "received_qty": 2,
+                },
+            ],
+        },
+        {
+            "grn_number": "GRN-2026-790",
+            "po_number": "PO-2026-112",
+            "received_date": "2026-11-17",
+            "warehouse_location": "NYC-HQ-01",
+            "items": [
+                {
+                    "description": "Ergonomic Mesh Task Chairs",
+                    "received_qty": 5,
+                }
+            ],
+        },
+    ]
+
+    with open(data_dir / "goods_receipts.json", "w") as f:
+        json.dump(goods_receipts, f, indent=2)
+
+def build_vendor_master() -> None:
+    data_dir = Path("data")
+    data_dir.mkdir(exist_ok=True)
+
+    vendors = [
+        {
+            "vendor_id": "VND-1001",
+            "legal_name": "Apex Cloud Services Inc.",
+            "aliases": ["Apex Cloud", "Apex Cloud Services"],
+            "verified_currency": "USD",
+            "verified_iban": "US64SVBKUS6S3300958879",
+            "verified_swift": "SVBKUS6S",
+            "status": "ACTIVE",
+        },
+        {
+            "vendor_id": "VND-1002",
+            "legal_name": "Northstar Logistics Corp",
+            "aliases": ["Northstar Logistics", "Northstar Freight"],
+            "verified_currency": "USD",
+            "verified_iban": "US89CHASUS330011223344",
+            "verified_swift": "CHASUS33",
+            "status": "ACTIVE",
+        },
+        {
+            "vendor_id": "VND-1003",
+            "legal_name": "Metro Packaging Co.",
+            "aliases": ["Metro Packaging"],
+            "verified_currency": "USD",
+            "verified_iban": "US12BOFAUS3N0099887766",
+            "verified_swift": "BOFAUS3N",
+            "status": "ACTIVE",
+        },
+        {
+            "vendor_id": "VND-1004",
+            "legal_name": "Summit Office Supply Ltd",
+            "aliases": ["Summit Office Supply"],
+            "verified_currency": "USD",
+            "verified_iban": "US44WFBIUS6S0055443322",
+            "verified_swift": "WFBIUS6S",
+            "status": "ACTIVE",
+        },
+        {
+            "vendor_id": "VND-1005",
+            "legal_name": "Vanguard Cyber Defense GmbH",
+            "aliases": ["Vanguard Cyber Defense"],
+            "verified_currency": "USD",
+            "verified_iban": "DE44500105175407324931",
+            "verified_swift": "INGDDEFFXXX",
+            "status": "ACTIVE",
+        },
+    ]
+
+    with open(data_dir / "vendor_master.json", "w") as f:
+        json.dump(vendors, f, indent=2)
 
 def _draw_standard_invoice(
     filepath: Path,
@@ -198,8 +318,6 @@ def _draw_scanned_duplicate(filepath: Path) -> None:
     tilted.save(buf, format="JPEG", quality=68)
     buf.seek(0)
 
-    from reportlab.lib.utils import ImageReader
-
     c = canvas.Canvas(str(filepath), pagesize=letter)
     c.drawImage(ImageReader(buf), 0, 0, width=612, height=792)
     c.save()
@@ -283,6 +401,7 @@ def build_sample_pdfs() -> None:
 
 
 if __name__ == "__main__":
-    build_purchase_orders()
+    build_erp_ledgers()
+    build_vendor_master()
     build_sample_pdfs()
-    print("Regenerated canonical data/purchase_orders.json and all 5 sample_invoices/*.pdf")
+    print("Generated canonical purchase_orders.json, goods_receipts.json, and all 5 sample PDFs.")

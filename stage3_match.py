@@ -10,6 +10,7 @@ from stage2_extract import ExtractedInvoice
 class POLineItem(BaseModel):
     description: str
     quantity: float
+    billed_qty: float = 0.0
     unit_price: float
     line_total: float
 
@@ -19,10 +20,35 @@ class PurchaseOrder(BaseModel):
     vendor_name: str
     currency: str = "USD"
     status: str = "OPEN"
+    match_type: str = "2_WAY"
     subtotal: float
     tax_amount: float = 0.0
     total_amount: float
+    invoiced_amount: float = 0.0
     line_items: list[POLineItem] = Field(default_factory=list)
+
+
+class GRNItem(BaseModel):
+    description: str
+    received_qty: float
+
+
+class GoodsReceipt(BaseModel):
+    grn_number: str
+    po_number: str
+    received_date: str
+    warehouse_location: str
+    items: list[GRNItem] = Field(default_factory=list)
+
+
+class VendorRecord(BaseModel):
+    vendor_id: str
+    legal_name: str
+    aliases: list[str] = Field(default_factory=list)
+    verified_currency: str = "USD"
+    verified_iban: Optional[str] = None
+    verified_swift: Optional[str] = None
+    status: str = "ACTIVE"
 
 
 class MatchResult(BaseModel):
@@ -31,9 +57,11 @@ class MatchResult(BaseModel):
     duplicate_reason: Optional[str] = None
 
     po_found: bool = False
-    match_method: str = "NONE"  # "EXACT_PO", "VENDOR_AMOUNT_FALLBACK", or "NONE"
+    match_method: str = "NONE"
     matched_po: Optional[PurchaseOrder] = None
     po_status: Optional[str] = None
+    goods_receipts: list[GoodsReceipt] = Field(default_factory=list)
+    vendor_record: Optional[VendorRecord] = None
 
     vendor_match_score: float = 0.0
     vendor_verified: bool = False
@@ -68,6 +96,8 @@ def _vendor_similarity(inv_vendor: str, erp_vendor: str) -> float:
 def run_stage3_match(
     invoice: ExtractedInvoice,
     po_path: str = "data/purchase_orders.json",
+    grn_path: str = "data/goods_receipts.json",
+    vendor_path: str = "data/vendor_master.json",
     history_path: str = "data/run_history.json",
 ) -> tuple[Optional[MatchResult], Optional[str]]:
     result = MatchResult()
@@ -100,7 +130,25 @@ def run_stage3_match(
         except Exception as e:
             return None, f"Failed to read run history: {e}"
 
-    # 2. Load & Validate Canonical ERP Purchase Orders
+    # 2. Vendor Master Lookup (Legal Name + Approved Aliases)
+    vnd_file = Path(vendor_path)
+    if vnd_file.exists():
+        try:
+            raw_vendors = json.loads(vnd_file.read_text())
+            vendors = [VendorRecord.model_validate(v) for v in raw_vendors]
+            best_vnd: Optional[VendorRecord] = None
+            best_vnd_score = 0.0
+            for v in vendors:
+                candidates = [v.legal_name] + v.aliases
+                score = max(_vendor_similarity(invoice.vendor_name, c) for c in candidates)
+                if score >= 0.80 and score > best_vnd_score:
+                    best_vnd = v
+                    best_vnd_score = score
+            result.vendor_record = best_vnd
+        except Exception as e:
+            return None, f"Failed to validate vendor master schema: {e}"
+
+    # 3. Load & Validate Canonical ERP Purchase Orders
     po_file = Path(po_path)
     if not po_file.exists():
         return None, f"ERP Purchase Order ledger not found at {po_path}"
@@ -111,7 +159,7 @@ def run_stage3_match(
     except Exception as e:
         return None, f"Failed to validate ERP purchase orders schema: {e}"
 
-    # 3. Primary Lookup: Exact PO Number Match
+    # 4. Primary Lookup: Exact PO Number Match
     matched_po: Optional[PurchaseOrder] = None
     inv_po_norm = _normalize_id(invoice.po_number)
 
@@ -122,7 +170,7 @@ def run_stage3_match(
                 result.match_method = "EXACT_PO"
                 break
 
-    # 4. Fallback Lookup: Vendor + Total Amount Inference when PO is missing
+    # 5. Fallback Lookup: Vendor + Total Amount Inference when PO is missing
     if matched_po is None:
         best_candidate: Optional[PurchaseOrder] = None
         best_score = 0.0
@@ -139,7 +187,6 @@ def run_stage3_match(
                 f"PO missing on invoice — inferred {matched_po.po_number} via vendor & total match"
             )
 
-    # 5. Populate PO & Vendor Verification Telemetry
     if matched_po is None:
         result.po_found = False
         result.match_flags.append("MISSING_PO_REFERENCE" if not invoice.po_number else f"PO_NOT_FOUND ({invoice.po_number})")
@@ -149,7 +196,22 @@ def run_stage3_match(
     result.matched_po = matched_po
     result.po_status = matched_po.status
 
+    # 6. Load Warehouse Goods Receipt Notes (GRN) for 3-Way Match
+    grn_file = Path(grn_path)
+    if grn_file.exists():
+        try:
+            raw_grns = json.loads(grn_file.read_text())
+            all_grns = [GoodsReceipt.model_validate(g) for g in raw_grns]
+            result.goods_receipts = [
+                g for g in all_grns if _normalize_id(g.po_number) == _normalize_id(matched_po.po_number)
+            ]
+        except Exception as e:
+            return None, f"Failed to validate goods receipts schema: {e}"
+
     sim_score = _vendor_similarity(invoice.vendor_name, matched_po.vendor_name)
+    if result.vendor_record and _normalize_text(result.vendor_record.legal_name) == _normalize_text(matched_po.vendor_name):
+        sim_score = max(sim_score, 0.95)
+
     result.vendor_match_score = sim_score
     result.vendor_verified = sim_score >= 0.80
 
