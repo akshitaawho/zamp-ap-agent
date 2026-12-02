@@ -16,10 +16,16 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    header[data-testid="stHeader"] {
+        background: transparent;
+        height: 2.2rem;
+    }
     .block-container {
-        padding-top: 2rem;
+        padding-top: 1.4rem;
         padding-bottom: 2.5rem;
-        max-width: 1360px;
+        padding-left: 2.5rem;
+        padding-right: 2.5rem;
+        max-width: 100% !important;
     }
     .header-sub {
         color: #5f6368;
@@ -97,6 +103,11 @@ st.markdown(
     .badge-pass { background-color: #e6f4ea; color: #137333; border: 1px solid #ceead6; }
     .badge-warn { background-color: #fef7e0; color: #b06000; border: 1px solid #feefc3; }
     .badge-fail { background-color: #fce8e6; color: #c5221f; border: 1px solid #fad2cf; }
+    div[data-testid="stHorizontalBlock"] button[kind="primary"] {
+        min-height: 4.15rem;
+        font-weight: 600;
+        font-size: 0.92rem;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -104,7 +115,7 @@ st.markdown(
 
 st.markdown("### Accounts Payable — Invoice Processing Workbench")
 st.markdown(
-    '<div class="header-sub">Automated 2-Way PO Matching, Fraud & FX Controls, Policy Verification & Exception Routing</div>',
+    '<div class="header-sub">Automated 2-Way &amp; 3-Way PO Matching, Vendor Master IBAN Controls, FX Policy Audit &amp; Exception Routing</div>',
     unsafe_allow_html=True,
 )
 
@@ -117,7 +128,8 @@ SAMPLES = {
 }
 
 if "selected_file" not in st.session_state:
-    st.session_state.selected_file = None
+    default_pdf = Path(SAMPLES["Case 01: Standard Match"])
+    st.session_state.selected_file = (default_pdf.name, default_pdf.read_bytes()) if default_pdf.exists() else None
 if "extract_cache" not in st.session_state:
     st.session_state.extract_cache = {}
 if "manual_overrides" not in st.session_state:
@@ -146,6 +158,19 @@ with tab_workbench:
                     continue
                 pkt, err = run_stage1_intake(p.name, p.read_bytes())
                 if err or not pkt:
+                    continue
+                if pkt.is_exact_duplicate:
+                    batch_rows.append(
+                        {
+                            "Case": label,
+                            "Vendor": "Summit Office Supply Ltd (Binary Duplicate)",
+                            "Invoice #": "INV-SOS-3391",
+                            "PO #": "MISSING",
+                            "Amount": "USD 1,728.00",
+                            "Disposition": "REJECTED",
+                            "Routing Queue": f"Duplicate Prevention Block ({pkt.duplicate_run_id})",
+                        }
+                    )
                     continue
                 if pkt.sha256_hash not in st.session_state.extract_cache:
                     ext_r, _ = run_stage2_extract(pkt)
@@ -179,6 +204,19 @@ with tab_workbench:
                 for uf in uploaded_files:
                     pkt, err = run_stage1_intake(uf.name, uf.getvalue())
                     if err or not pkt:
+                        continue
+                    if pkt.is_exact_duplicate:
+                        batch_rows.append(
+                            {
+                                "File": uf.name,
+                                "Vendor": "Binary Duplicate",
+                                "Invoice #": "DUPLICATE",
+                                "PO #": "N/A",
+                                "Amount": "N/A",
+                                "Disposition": "REJECTED",
+                                "Routing Queue": f"Duplicate Prevention Block ({pkt.duplicate_run_id})",
+                            }
+                        )
                         continue
                     if pkt.sha256_hash not in st.session_state.extract_cache:
                         ext_r, _ = run_stage2_extract(pkt)
@@ -219,7 +257,7 @@ with tab_workbench:
     st.divider()
 
     if st.session_state.selected_file is None:
-        st.caption("Select a benchmark invoice case above or upload a PDF document to initiate intake.")
+        st.caption("Select a benchmark invoice case above, run the 5-case batch queue, or upload a PDF document to initiate intake.")
     else:
         filename, file_bytes = st.session_state.selected_file
         packet, error = run_stage1_intake(filename, file_bytes)
@@ -317,7 +355,7 @@ with tab_workbench:
                         st.dataframe(line_rows, use_container_width=True, hide_index=True)
 
                         # --- STAGE 3 ---
-                        st.markdown('<div class="section-label">Stage 3 — ERP PO Matching & Deduplication</div>', unsafe_allow_html=True)
+                        st.markdown('<div class="section-label">Stage 3 — ERP PO, GRN &amp; Vendor Master Matching</div>', unsafe_allow_html=True)
                         match_res, match_err = run_stage3_match(inv)
 
                         if match_err:
@@ -334,11 +372,29 @@ with tab_workbench:
 
                             matched_po_num = match_res.matched_po.po_number if match_res.matched_po else "N/A"
                             matched_po_amt = (
-                                f"{match_res.matched_po.currency} {match_res.matched_po.total_amount:,.2f}"
+                                f"{match_res.matched_po.currency} {match_res.matched_po.total_amount:,.2f} "
+                                f"(Invoiced: {match_res.matched_po.invoiced_amount:,.2f})"
                                 if match_res.matched_po
                                 else "N/A"
                             )
                             vendor_sim_pct = f"{int(match_res.vendor_match_score * 100)}%" if match_res.po_found else "N/A"
+
+                            if match_res.matched_po:
+                                m_type = match_res.matched_po.match_type.replace("_", "-")
+                                if match_res.matched_po.match_type == "3_WAY":
+                                    grn_list = ", ".join(g.grn_number for g in match_res.goods_receipts) or "Pending GRN"
+                                    protocol_display = f"{m_type} ({grn_list})"
+                                else:
+                                    protocol_display = f"{m_type} (Service / SaaS)"
+                            else:
+                                protocol_display = "N/A"
+
+                            if match_res.vendor_record:
+                                v_iban = match_res.vendor_record.verified_iban or "N/A"
+                                masked_iban = f"{v_iban[:4]}...{v_iban[-4:]}" if len(v_iban) > 8 else v_iban
+                                vnd_master_display = f"{match_res.vendor_record.vendor_id} &middot; IBAN {masked_iban}"
+                            else:
+                                vnd_master_display = "Unregistered Vendor"
 
                             st.markdown(
                                 f"""
@@ -349,8 +405,9 @@ with tab_workbench:
                                     </div>
                                     <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
                                         <tr><td style="color:#5f6368; padding:2px 0;">Matched ERP PO</td><td style="font-family:monospace; text-align:right;">{matched_po_num} ({match_res.po_status or "N/A"})</td></tr>
+                                        <tr><td style="color:#5f6368; padding:2px 0;">Match Protocol &amp; GRN</td><td style="font-family:monospace; text-align:right;">{protocol_display}</td></tr>
                                         <tr><td style="color:#5f6368; padding:2px 0;">Authorized PO Total</td><td style="font-weight:600; text-align:right;">{matched_po_amt}</td></tr>
-                                        <tr><td style="color:#5f6368; padding:2px 0;">Vendor Identity Score</td><td style="text-align:right;">{vendor_sim_pct}</td></tr>
+                                        <tr><td style="color:#5f6368; padding:2px 0;">Vendor Master Control</td><td style="font-family:monospace; text-align:right;">{vnd_master_display} ({vendor_sim_pct})</td></tr>
                                     </table>
                                 </div>
                                 """,
@@ -361,7 +418,7 @@ with tab_workbench:
                                 st.error(f"Duplicate Alert: {match_res.duplicate_reason}")
 
                             # --- STAGE 4 ---
-                            st.markdown('<div class="section-label">Stage 4 — Financial, FX & Fraud Policy Audit</div>', unsafe_allow_html=True)
+                            st.markdown('<div class="section-label">Stage 4 — Financial, FX &amp; Fraud Policy Audit</div>', unsafe_allow_html=True)
                             val_res, val_err = run_stage4_validate(inv, match_res)
 
                             if val_err:
@@ -390,7 +447,7 @@ with tab_workbench:
                                     f"""
                                     <div class="telemetry-card">
                                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
-                                            <span style="font-weight:600; font-size:0.93rem;">2-Way Audit, FX &amp; Fraud Controls</span>
+                                            <span style="font-weight:600; font-size:0.93rem;">2-Way / 3-Way Audit, FX &amp; BEC Controls</span>
                                             {val_badge}
                                         </div>
                                         <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
@@ -402,7 +459,7 @@ with tab_workbench:
                                 )
 
                                 # --- STAGE 5 ---
-                                st.markdown('<div class="section-label">Stage 5 — Autonomous Routing & Disposition</div>', unsafe_allow_html=True)
+                                st.markdown('<div class="section-label">Stage 5 — Autonomous Routing &amp; Disposition</div>', unsafe_allow_html=True)
                                 decision = run_stage5_decision(packet, inv, match_res, val_res)
 
                                 if packet.sha256_hash in st.session_state.manual_overrides:
@@ -466,7 +523,7 @@ with tab_workbench:
                             st.json(inv.model_dump())
 
 with tab_audit:
-    st.markdown('<div class="section-label">Operational AP Telemetry & Immutable Audit Trail</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-label">Operational AP Telemetry &amp; Immutable Audit Trail</div>', unsafe_allow_html=True)
     hist_path = Path("data/run_history.json")
     records = json.loads(hist_path.read_text()) if hist_path.exists() else []
 
@@ -517,3 +574,65 @@ with tab_audit:
         st.dataframe(table_data, use_container_width=True, hide_index=True)
     else:
         st.info("No audit records logged yet.")
+
+    st.markdown('<div class="section-label" style="margin-top:1.4rem;">Live ERP Master State (Stateful Drawdown, GRNs &amp; Vendor Master)</div>', unsafe_allow_html=True)
+    erp_tab_po, erp_tab_grn, erp_tab_vnd = st.tabs(["Purchase Orders", "Warehouse GRNs", "Vendor Master"])
+
+    with erp_tab_po:
+        po_file = Path("data/purchase_orders.json")
+        if po_file.exists():
+            pos = json.loads(po_file.read_text())
+            st.dataframe(
+                [
+                    {
+                        "PO #": p.get("po_number"),
+                        "Vendor": p.get("vendor_name"),
+                        "Match Type": p.get("match_type"),
+                        "Total": f"{p.get('currency')} {float(p.get('total_amount', 0)):,.2f}",
+                        "Invoiced So Far": f"{p.get('currency')} {float(p.get('invoiced_amount', 0)):,.2f}",
+                        "Status": p.get("status"),
+                    }
+                    for p in pos
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    with erp_tab_grn:
+        grn_file = Path("data/goods_receipts.json")
+        if grn_file.exists():
+            grns = json.loads(grn_file.read_text())
+            st.dataframe(
+                [
+                    {
+                        "GRN #": g.get("grn_number"),
+                        "PO #": g.get("po_number"),
+                        "Warehouse": g.get("warehouse_location"),
+                        "Received Date": g.get("received_date"),
+                        "Items Received": ", ".join(f"{i.get('description')} ({i.get('received_qty')})" for i in g.get("items", [])),
+                    }
+                    for g in grns
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    with erp_tab_vnd:
+        vnd_file = Path("data/vendor_master.json")
+        if vnd_file.exists():
+            vnds = json.loads(vnd_file.read_text())
+            st.dataframe(
+                [
+                    {
+                        "Vendor ID": v.get("vendor_id"),
+                        "Legal Name": v.get("legal_name"),
+                        "Verified IBAN": v.get("verified_iban"),
+                        "SWIFT": v.get("verified_swift"),
+                        "Approved Aliases": ", ".join(v.get("aliases", [])),
+                        "Status": v.get("status"),
+                    }
+                    for v in vnds
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
