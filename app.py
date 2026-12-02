@@ -3,7 +3,7 @@ from pathlib import Path
 import streamlit as st
 from stage1_intake import run_stage1_intake
 from stage2_extract import run_stage2_extract
-from stage3_match import get_po_total, run_stage3_match
+from stage3_match import run_stage3_match
 from stage4_validate import run_stage4_validate
 from stage5_decision import log_run_to_history, run_stage5_decision
 
@@ -25,7 +25,7 @@ st.markdown(
         color: #5f6368;
         font-size: 0.92rem;
         margin-top: -0.6rem;
-        margin-bottom: 1.5rem;
+        margin-bottom: 1.2rem;
     }
     .section-label {
         font-size: 0.78rem;
@@ -42,6 +42,25 @@ st.markdown(
         padding: 1rem 1.2rem;
         background-color: #fafbfc;
         margin-bottom: 0.9rem;
+    }
+    .kpi-card {
+        border: 1px solid #e0e3e7;
+        border-radius: 6px;
+        padding: 1rem 1.2rem;
+        background-color: #ffffff;
+    }
+    .kpi-title {
+        font-size: 0.76rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #5f6368;
+    }
+    .kpi-val {
+        font-size: 1.55rem;
+        font-weight: 700;
+        color: #202124;
+        margin-top: 0.25rem;
     }
     .decision-card-pass {
         border: 1px solid #ceead6;
@@ -104,268 +123,396 @@ if "extract_cache" not in st.session_state:
 if "manual_overrides" not in st.session_state:
     st.session_state.manual_overrides = {}
 
-st.markdown('<div class="section-label">Document Source</div>', unsafe_allow_html=True)
-cols = st.columns(5)
-for idx, (label, path_str) in enumerate(SAMPLES.items()):
-    if cols[idx].button(label, use_container_width=True):
-        p = Path(path_str)
-        if p.exists():
-            st.session_state.selected_file = (p.name, p.read_bytes())
+tab_workbench, tab_audit = st.tabs(["Invoice Processing Workbench", "Audit Ledger & KPIs"])
 
-uploaded = st.file_uploader(
-    "Upload vendor invoice PDF (max 10 MB)",
-    type=["pdf"],
-    label_visibility="collapsed",
-)
-if uploaded is not None:
-    st.session_state.selected_file = (uploaded.name, uploaded.getvalue())
+with tab_workbench:
+    st.markdown('<div class="section-label">Batch Triage &amp; Document Source</div>', unsafe_allow_html=True)
 
-st.divider()
+    b_col1, b_col2 = st.columns([1.4, 2.6])
+    run_batch = b_col1.button("Run All 5 Benchmark Cases (Batch Queue)", type="primary", use_container_width=True)
+    uploaded_files = b_col2.file_uploader(
+        "Upload one or multiple vendor invoice PDFs",
+        type=["pdf"],
+        accept_multiple_files=True,
+        label_visibility="collapsed",
+    )
 
-if st.session_state.selected_file is None:
-    st.caption("Select a benchmark invoice case above or upload a PDF document to initiate intake.")
-else:
-    filename, file_bytes = st.session_state.selected_file
-    packet, error = run_stage1_intake(filename, file_bytes)
+    if run_batch:
+        batch_rows = []
+        with st.spinner("Running 5-stage autonomous triage across all 5 benchmark invoices..."):
+            for label, path_str in SAMPLES.items():
+                p = Path(path_str)
+                if not p.exists():
+                    continue
+                pkt, err = run_stage1_intake(p.name, p.read_bytes())
+                if err or not pkt:
+                    continue
+                if pkt.sha256_hash not in st.session_state.extract_cache:
+                    ext_r, _ = run_stage2_extract(pkt)
+                    if ext_r:
+                        st.session_state.extract_cache[pkt.sha256_hash] = ext_r
+                ext_r = st.session_state.extract_cache.get(pkt.sha256_hash)
+                if ext_r:
+                    m_res, _ = run_stage3_match(ext_r.invoice)
+                    v_res, _ = run_stage4_validate(ext_r.invoice, m_res)
+                    dec = run_stage5_decision(pkt, ext_r.invoice, m_res, v_res)
+                    log_run_to_history(pkt, ext_r.invoice, dec)
+                    batch_rows.append(
+                        {
+                            "Case": label,
+                            "Vendor": ext_r.invoice.vendor_name,
+                            "Invoice #": ext_r.invoice.invoice_number,
+                            "PO #": ext_r.invoice.po_number or "MISSING",
+                            "Amount": f"{ext_r.invoice.currency} {ext_r.invoice.total_amount:,.2f}",
+                            "Disposition": dec.status,
+                            "Routing Queue": dec.routing_queue,
+                        }
+                    )
+        st.session_state.batch_results = batch_rows
 
-    if error:
-        st.error(f"Intake Validation Failed: {error}")
+    if uploaded_files:
+        if len(uploaded_files) == 1:
+            st.session_state.selected_file = (uploaded_files[0].name, uploaded_files[0].getvalue())
+        else:
+            batch_rows = []
+            with st.spinner(f"Processing batch of {len(uploaded_files)} uploaded PDFs..."):
+                for uf in uploaded_files:
+                    pkt, err = run_stage1_intake(uf.name, uf.getvalue())
+                    if err or not pkt:
+                        continue
+                    if pkt.sha256_hash not in st.session_state.extract_cache:
+                        ext_r, _ = run_stage2_extract(pkt)
+                        if ext_r:
+                            st.session_state.extract_cache[pkt.sha256_hash] = ext_r
+                    ext_r = st.session_state.extract_cache.get(pkt.sha256_hash)
+                    if ext_r:
+                        m_res, _ = run_stage3_match(ext_r.invoice)
+                        v_res, _ = run_stage4_validate(ext_r.invoice, m_res)
+                        dec = run_stage5_decision(pkt, ext_r.invoice, m_res, v_res)
+                        log_run_to_history(pkt, ext_r.invoice, dec)
+                        batch_rows.append(
+                            {
+                                "File": uf.name,
+                                "Vendor": ext_r.invoice.vendor_name,
+                                "Invoice #": ext_r.invoice.invoice_number,
+                                "PO #": ext_r.invoice.po_number or "MISSING",
+                                "Amount": f"{ext_r.invoice.currency} {ext_r.invoice.total_amount:,.2f}",
+                                "Disposition": dec.status,
+                                "Routing Queue": dec.routing_queue,
+                            }
+                        )
+            st.session_state.batch_results = batch_rows
+            st.session_state.selected_file = (uploaded_files[0].name, uploaded_files[0].getvalue())
+
+    if st.session_state.get("batch_results"):
+        st.markdown('<div class="section-label">Batch Triage Queue Summary</div>', unsafe_allow_html=True)
+        st.dataframe(st.session_state.batch_results, use_container_width=True, hide_index=True)
+
+    st.markdown('<div class="section-label">Single-Document Deep Inspection</div>', unsafe_allow_html=True)
+    cols = st.columns(5)
+    for idx, (label, path_str) in enumerate(SAMPLES.items()):
+        if cols[idx].button(label, use_container_width=True):
+            p = Path(path_str)
+            if p.exists():
+                st.session_state.selected_file = (p.name, p.read_bytes())
+
+    st.divider()
+
+    if st.session_state.selected_file is None:
+        st.caption("Select a benchmark invoice case above or upload a PDF document to initiate intake.")
     else:
-        left_col, right_col = st.columns([1.05, 1.1], gap="large")
+        filename, file_bytes = st.session_state.selected_file
+        packet, error = run_stage1_intake(filename, file_bytes)
 
-        with left_col:
-            st.markdown('<div class="section-label">Source Document</div>', unsafe_allow_html=True)
-            st.pdf(file_bytes, height=920)
+        if error:
+            st.error(f"Intake Validation Failed: {error}")
+        else:
+            left_col, right_col = st.columns([1.05, 1.1], gap="large")
 
-        with right_col:
-            # --- STAGE 1 ---
-            st.markdown('<div class="section-label">Stage 1 — Ingestion & Structural Check</div>', unsafe_allow_html=True)
+            with left_col:
+                st.markdown('<div class="section-label">Source Document</div>', unsafe_allow_html=True)
+                st.pdf(file_bytes, height=920)
 
-            mode_badge = (
-                '<span class="badge badge-pass">NATIVE TEXT</span>'
-                if packet.doc_mode == "NATIVE_TEXT"
-                else '<span class="badge badge-warn">SCANNED IMAGE — VISION OCR</span>'
-            )
+            with right_col:
+                # --- STAGE 1 ---
+                st.markdown('<div class="section-label">Stage 1 — Ingestion & Structural Check</div>', unsafe_allow_html=True)
 
-            st.markdown(
-                f"""
-                <div class="telemetry-card">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
-                        <span style="font-weight:600; font-size:0.93rem;">{packet.filename}</span>
-                        {mode_badge}
-                    </div>
-                    <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
-                        <tr><td style="color:#5f6368; padding:2px 0;">Run ID</td><td style="font-family:monospace; text-align:right;">{packet.run_id}</td></tr>
-                        <tr><td style="color:#5f6368; padding:2px 0;">Size / Density</td><td style="text-align:right;">{packet.file_size_kb} KB &middot; {packet.page_count} pg &middot; {packet.extracted_char_count} chars</td></tr>
-                        <tr><td style="color:#5f6368; padding:2px 0;">SHA-256 Digest</td><td style="font-family:monospace; text-align:right;">{packet.sha256_hash[:20]}...</td></tr>
-                    </table>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                mode_badge = (
+                    '<span class="badge badge-pass">NATIVE TEXT</span>'
+                    if packet.doc_mode == "NATIVE_TEXT"
+                    else '<span class="badge badge-warn">SCANNED IMAGE — VISION OCR</span>'
+                )
 
-            if packet.is_exact_duplicate:
                 st.markdown(
-                    f'<span class="badge badge-fail">REJECTED — BINARY DUPLICATE ({packet.duplicate_run_id})</span>',
+                    f"""
+                    <div class="telemetry-card">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                            <span style="font-weight:600; font-size:0.93rem;">{packet.filename}</span>
+                            {mode_badge}
+                        </div>
+                        <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
+                            <tr><td style="color:#5f6368; padding:2px 0;">Run ID</td><td style="font-family:monospace; text-align:right;">{packet.run_id}</td></tr>
+                            <tr><td style="color:#5f6368; padding:2px 0;">Size / Density</td><td style="text-align:right;">{packet.file_size_kb} KB &middot; {packet.page_count} pg &middot; {packet.extracted_char_count} chars</td></tr>
+                            <tr><td style="color:#5f6368; padding:2px 0;">SHA-256 Digest</td><td style="font-family:monospace; text-align:right;">{packet.sha256_hash[:20]}...</td></tr>
+                        </table>
+                    </div>
+                    """,
                     unsafe_allow_html=True,
                 )
-            else:
-                # --- STAGE 2 ---
-                st.markdown('<div class="section-label">Stage 2 — Multimodal Structured Extraction</div>', unsafe_allow_html=True)
 
-                if packet.sha256_hash not in st.session_state.extract_cache:
-                    with st.spinner("Running Gemini 2.5 Flash structured extraction..."):
-                        ext_res, ext_err = run_stage2_extract(packet)
-                        if ext_res is not None:
-                            st.session_state.extract_cache[packet.sha256_hash] = ext_res
-                else:
-                    ext_res, ext_err = st.session_state.extract_cache[packet.sha256_hash], None
-
-                if ext_err:
-                    st.error(ext_err)
-                elif ext_res:
-                    inv = ext_res.invoice
-                    conf_pct = int(inv.confidence_score * 100)
-                    conf_class = "badge-pass" if conf_pct >= 90 else "badge-warn"
-                    po_display = inv.po_number if inv.po_number else "MISSING"
-                    bank_flag = "CHANGE REQUESTED" if inv.bank_change_requested else (inv.remittance_bank_info or "Standard / Unchanged")
-
+                if packet.is_exact_duplicate:
                     st.markdown(
-                        f"""
-                        <div class="telemetry-card">
-                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
-                                <span style="font-weight:600; font-size:0.95rem;">{inv.vendor_name}</span>
-                                <span class="badge {conf_class}">CONFIDENCE {conf_pct}% &middot; {ext_res.latency_ms}ms</span>
-                            </div>
-                            <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
-                                <tr><td style="color:#5f6368; padding:2px 0;">Invoice Number</td><td style="font-family:monospace; text-align:right;">{inv.invoice_number}</td></tr>
-                                <tr><td style="color:#5f6368; padding:2px 0;">Invoice Date</td><td style="text-align:right;">{inv.invoice_date or "N/A"}</td></tr>
-                                <tr><td style="color:#5f6368; padding:2px 0;">PO Reference</td><td style="font-family:monospace; text-align:right;">{po_display}</td></tr>
-                                <tr><td style="color:#5f6368; padding:2px 0;">Subtotal / Tax / Total</td><td style="font-weight:600; text-align:right;">{inv.currency} {inv.subtotal:,.2f} / {inv.tax_amount:,.2f} / {inv.total_amount:,.2f}</td></tr>
-                                <tr><td style="color:#5f6368; padding:2px 0;">Remittance Control</td><td style="text-align:right;">{bank_flag}</td></tr>
-                            </table>
-                        </div>
-                        """,
+                        f'<span class="badge badge-fail">REJECTED — BINARY DUPLICATE ({packet.duplicate_run_id})</span>',
                         unsafe_allow_html=True,
                     )
+                else:
+                    # --- STAGE 2 ---
+                    st.markdown('<div class="section-label">Stage 2 — Multimodal Structured Extraction</div>', unsafe_allow_html=True)
 
-                    line_rows = [
-                        {
-                            "Description": item.description,
-                            "Qty": item.quantity,
-                            "Unit Price": f"{inv.currency} {item.unit_price:,.2f}",
-                            "Line Total": f"{inv.currency} {item.line_total:,.2f}",
-                        }
-                        for item in inv.line_items
-                    ]
-                    st.dataframe(line_rows, use_container_width=True, hide_index=True)
+                    if packet.sha256_hash not in st.session_state.extract_cache:
+                        with st.spinner("Running Gemini 2.5 Flash structured extraction..."):
+                            ext_res, ext_err = run_stage2_extract(packet)
+                            if ext_res is not None:
+                                st.session_state.extract_cache[packet.sha256_hash] = ext_res
+                    else:
+                        ext_res, ext_err = st.session_state.extract_cache[packet.sha256_hash], None
 
-                    # --- STAGE 3 ---
-                    st.markdown('<div class="section-label">Stage 3 — ERP PO Matching & Deduplication</div>', unsafe_allow_html=True)
-                    match_res, match_err = run_stage3_match(inv)
-
-                    if match_err:
-                        st.error(match_err)
-                    elif match_res:
-                        if match_res.is_semantic_duplicate:
-                            match_badge = '<span class="badge badge-fail">DUPLICATE INVOICE DETECTED</span>'
-                        elif match_res.po_found and match_res.po_status == "OPEN" and match_res.vendor_verified:
-                            match_badge = f'<span class="badge badge-pass">PO MATCHED &middot; {match_res.match_method}</span>'
-                        elif match_res.po_found:
-                            match_badge = f'<span class="badge badge-warn">PO {match_res.po_status} &middot; REVIEW</span>'
-                        else:
-                            match_badge = '<span class="badge badge-fail">NO MATCHING PO</span>'
-
-                        matched_po_num = match_res.matched_po.get("po_number") if match_res.matched_po else "N/A"
-                        po_curr = match_res.matched_po.get("currency", "USD") if match_res.matched_po else ""
-                        matched_po_amt = f"{po_curr} {get_po_total(match_res.matched_po):,.2f}" if match_res.matched_po else "N/A"
-                        vendor_sim_pct = f"{int(match_res.vendor_match_score * 100)}%" if match_res.po_found else "N/A"
+                    if ext_err:
+                        st.error(ext_err)
+                    elif ext_res:
+                        inv = ext_res.invoice
+                        conf_pct = int(inv.confidence_score * 100)
+                        conf_class = "badge-pass" if conf_pct >= 90 else "badge-warn"
+                        po_display = inv.po_number if inv.po_number else "MISSING"
+                        bank_flag = "CHANGE REQUESTED" if inv.bank_change_requested else (inv.remittance_bank_info or "Standard / Unchanged")
 
                         st.markdown(
                             f"""
                             <div class="telemetry-card">
                                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
-                                    <span style="font-weight:600; font-size:0.93rem;">ERP Ledger Cross-Reference</span>
-                                    {match_badge}
+                                    <span style="font-weight:600; font-size:0.95rem;">{inv.vendor_name}</span>
+                                    <span class="badge {conf_class}">CONFIDENCE {conf_pct}% &middot; {ext_res.latency_ms}ms</span>
                                 </div>
                                 <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
-                                    <tr><td style="color:#5f6368; padding:2px 0;">Matched ERP PO</td><td style="font-family:monospace; text-align:right;">{matched_po_num} ({match_res.po_status or "N/A"})</td></tr>
-                                    <tr><td style="color:#5f6368; padding:2px 0;">Authorized PO Total</td><td style="font-weight:600; text-align:right;">{matched_po_amt}</td></tr>
-                                    <tr><td style="color:#5f6368; padding:2px 0;">Vendor Identity Score</td><td style="text-align:right;">{vendor_sim_pct}</td></tr>
+                                    <tr><td style="color:#5f6368; padding:2px 0;">Invoice Number</td><td style="font-family:monospace; text-align:right;">{inv.invoice_number}</td></tr>
+                                    <tr><td style="color:#5f6368; padding:2px 0;">Invoice Date</td><td style="text-align:right;">{inv.invoice_date or "N/A"}</td></tr>
+                                    <tr><td style="color:#5f6368; padding:2px 0;">PO Reference</td><td style="font-family:monospace; text-align:right;">{po_display}</td></tr>
+                                    <tr><td style="color:#5f6368; padding:2px 0;">Subtotal / Tax / Total</td><td style="font-weight:600; text-align:right;">{inv.currency} {inv.subtotal:,.2f} / {inv.tax_amount:,.2f} / {inv.total_amount:,.2f}</td></tr>
+                                    <tr><td style="color:#5f6368; padding:2px 0;">Remittance Control</td><td style="text-align:right;">{bank_flag}</td></tr>
                                 </table>
                             </div>
                             """,
                             unsafe_allow_html=True,
                         )
 
-                        if match_res.duplicate_reason:
-                            st.error(f"Duplicate Alert: {match_res.duplicate_reason}")
+                        line_rows = [
+                            {
+                                "Description": item.description,
+                                "Qty": item.quantity,
+                                "Unit Price": f"{inv.currency} {item.unit_price:,.2f}",
+                                "Line Total": f"{inv.currency} {item.line_total:,.2f}",
+                            }
+                            for item in inv.line_items
+                        ]
+                        st.dataframe(line_rows, use_container_width=True, hide_index=True)
 
-                        # --- STAGE 4 ---
-                        st.markdown('<div class="section-label">Stage 4 — Financial, FX & Fraud Policy Audit</div>', unsafe_allow_html=True)
-                        val_res, val_err = run_stage4_validate(inv, match_res)
+                        # --- STAGE 3 ---
+                        st.markdown('<div class="section-label">Stage 3 — ERP PO Matching & Deduplication</div>', unsafe_allow_html=True)
+                        match_res, match_err = run_stage3_match(inv)
 
-                        if val_err:
-                            st.error(val_err)
-                        elif val_res:
-                            all_passed = all(c.passed for c in val_res.checks)
-                            has_fail = any(c.severity == "FAIL" for c in val_res.checks)
-
-                            if all_passed:
-                                val_badge = '<span class="badge badge-pass">ALL POLICY CHECKS PASSED</span>'
-                            elif has_fail:
-                                val_badge = '<span class="badge badge-fail">POLICY VIOLATION</span>'
+                        if match_err:
+                            st.error(match_err)
+                        elif match_res:
+                            if match_res.is_semantic_duplicate:
+                                match_badge = '<span class="badge badge-fail">DUPLICATE INVOICE DETECTED</span>'
+                            elif match_res.po_found and match_res.po_status == "OPEN" and match_res.vendor_verified:
+                                match_badge = f'<span class="badge badge-pass">PO MATCHED &middot; {match_res.match_method}</span>'
+                            elif match_res.po_found:
+                                match_badge = f'<span class="badge badge-warn">PO {match_res.po_status} &middot; REVIEW</span>'
                             else:
-                                val_badge = '<span class="badge badge-warn">EXCEPTION DETECTED</span>'
+                                match_badge = '<span class="badge badge-fail">NO MATCHING PO</span>'
 
-                            check_rows_html = ""
-                            for chk in val_res.checks:
-                                icon = "&#10003;" if chk.severity == "PASS" else ("&#9888;" if chk.severity == "WARN" else "&#10005;")
-                                color = "#137333" if chk.severity == "PASS" else ("#b06000" if chk.severity == "WARN" else "#c5221f")
-                                check_rows_html += (
-                                    f'<tr><td style="padding:4px 0; font-weight:500; color:{color};">{icon} {chk.rule_name}</td>'
-                                    f'<td style="padding:4px 0; text-align:right; color:#3c4043; font-size:0.81rem;">{chk.detail}</td></tr>'
-                                )
+                            matched_po_num = match_res.matched_po.po_number if match_res.matched_po else "N/A"
+                            matched_po_amt = (
+                                f"{match_res.matched_po.currency} {match_res.matched_po.total_amount:,.2f}"
+                                if match_res.matched_po
+                                else "N/A"
+                            )
+                            vendor_sim_pct = f"{int(match_res.vendor_match_score * 100)}%" if match_res.po_found else "N/A"
 
                             st.markdown(
                                 f"""
                                 <div class="telemetry-card">
                                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
-                                        <span style="font-weight:600; font-size:0.93rem;">2-Way Audit, FX &amp; Fraud Controls</span>
-                                        {val_badge}
+                                        <span style="font-weight:600; font-size:0.93rem;">ERP Ledger Cross-Reference</span>
+                                        {match_badge}
                                     </div>
                                     <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
-                                        {check_rows_html}
+                                        <tr><td style="color:#5f6368; padding:2px 0;">Matched ERP PO</td><td style="font-family:monospace; text-align:right;">{matched_po_num} ({match_res.po_status or "N/A"})</td></tr>
+                                        <tr><td style="color:#5f6368; padding:2px 0;">Authorized PO Total</td><td style="font-weight:600; text-align:right;">{matched_po_amt}</td></tr>
+                                        <tr><td style="color:#5f6368; padding:2px 0;">Vendor Identity Score</td><td style="text-align:right;">{vendor_sim_pct}</td></tr>
                                     </table>
                                 </div>
                                 """,
                                 unsafe_allow_html=True,
                             )
 
-                            # --- STAGE 5 ---
-                            st.markdown('<div class="section-label">Stage 5 — Autonomous Routing & Disposition</div>', unsafe_allow_html=True)
-                            decision = run_stage5_decision(packet, inv, match_res, val_res)
+                            if match_res.duplicate_reason:
+                                st.error(f"Duplicate Alert: {match_res.duplicate_reason}")
 
-                            if packet.sha256_hash in st.session_state.manual_overrides:
-                                decision = st.session_state.manual_overrides[packet.sha256_hash]
+                            # --- STAGE 4 ---
+                            st.markdown('<div class="section-label">Stage 4 — Financial, FX & Fraud Policy Audit</div>', unsafe_allow_html=True)
+                            val_res, val_err = run_stage4_validate(inv, match_res)
 
-                            if decision.status == "AUTO-APPROVED":
-                                d_card = "decision-card-pass"
-                                d_badge = "badge-pass"
-                            elif decision.status == "HOLD FOR REVIEW":
-                                d_card = "decision-card-warn"
-                                d_badge = "badge-warn"
-                            else:
-                                d_card = "decision-card-fail"
-                                d_badge = "badge-fail"
+                            if val_err:
+                                st.error(val_err)
+                            elif val_res:
+                                all_passed = all(c.passed for c in val_res.checks)
+                                has_fail = any(c.severity == "FAIL" for c in val_res.checks)
 
-                            st.markdown(
-                                f"""
-                                <div class="{d_card}">
-                                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.55rem;">
-                                        <span style="font-weight:600; font-size:0.95rem;">Final Disposition</span>
-                                        <span class="badge {d_badge}">{decision.status}</span>
-                                    </div>
-                                    <div style="font-size:0.84rem; color:#202124; margin-bottom:0.45rem;">{decision.decision_reason}</div>
-                                    <div style="font-size:0.79rem; color:#5f6368;">Routing Queue: <strong>{decision.routing_queue}</strong></div>
-                                </div>
-                                """,
-                                unsafe_allow_html=True,
-                            )
+                                if all_passed:
+                                    val_badge = '<span class="badge badge-pass">ALL POLICY CHECKS PASSED</span>'
+                                elif has_fail:
+                                    val_badge = '<span class="badge badge-fail">POLICY VIOLATION</span>'
+                                else:
+                                    val_badge = '<span class="badge badge-warn">EXCEPTION DETECTED</span>'
 
-                            if decision.vendor_email_draft:
-                                with st.expander("Auto-Generated Vendor Resolution Email Draft"):
-                                    st.text_area(
-                                        "Ready to send to vendor billing contact",
-                                        value=decision.vendor_email_draft,
-                                        height=180,
-                                        label_visibility="collapsed",
+                                check_rows_html = ""
+                                for chk in val_res.checks:
+                                    icon = "&#10003;" if chk.severity == "PASS" else ("&#9888;" if chk.severity == "WARN" else "&#10005;")
+                                    color = "#137333" if chk.severity == "PASS" else ("#b06000" if chk.severity == "WARN" else "#c5221f")
+                                    check_rows_html += (
+                                        f'<tr><td style="padding:4px 0; font-weight:500; color:{color};">{icon} {chk.rule_name}</td>'
+                                        f'<td style="padding:4px 0; text-align:right; color:#3c4043; font-size:0.81rem;">{chk.detail}</td></tr>'
                                     )
 
-                            act1, act2, act3 = st.columns(3)
-                            if act1.button("Approve & Post to ERP", use_container_width=True):
-                                decision.status = "AUTO-APPROVED"
-                                decision.routing_queue = "ERP Payment Scheduled (Manual Sign-Off)"
-                                decision.decision_reason = f"Manually approved by AP Analyst ({packet.run_id})."
-                                st.session_state.manual_overrides[packet.sha256_hash] = decision
-                                log_run_to_history(packet, inv, decision, override_by="AP_ANALYST")
-                                st.rerun()
+                                st.markdown(
+                                    f"""
+                                    <div class="telemetry-card">
+                                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                                            <span style="font-weight:600; font-size:0.93rem;">2-Way Audit, FX &amp; Fraud Controls</span>
+                                            {val_badge}
+                                        </div>
+                                        <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
+                                            {check_rows_html}
+                                        </table>
+                                    </div>
+                                    """,
+                                    unsafe_allow_html=True,
+                                )
 
-                            if act2.button("Reject Invoice", use_container_width=True):
-                                decision.status = "REJECTED"
-                                decision.routing_queue = "Vendor Rejection Notice"
-                                decision.decision_reason = f"Manually rejected by AP Analyst ({packet.run_id})."
-                                st.session_state.manual_overrides[packet.sha256_hash] = decision
-                                log_run_to_history(packet, inv, decision, override_by="AP_ANALYST")
-                                st.rerun()
+                                # --- STAGE 5 ---
+                                st.markdown('<div class="section-label">Stage 5 — Autonomous Routing & Disposition</div>', unsafe_allow_html=True)
+                                decision = run_stage5_decision(packet, inv, match_res, val_res)
 
-                            if act3.button("Record Audit Log", use_container_width=True):
-                                log_run_to_history(packet, inv, decision)
-                                st.toast(f"Saved {packet.run_id} to data/run_history.json")
+                                if packet.sha256_hash in st.session_state.manual_overrides:
+                                    decision = st.session_state.manual_overrides[packet.sha256_hash]
 
-                    with st.expander("View Raw Structured JSON & Audit Ledger"):
-                        st.json(inv.model_dump())
-                        hist_path = Path("data/run_history.json")
-                        if hist_path.exists():
-                            st.caption("Persisted Audit History (data/run_history.json)")
-                            st.json(json.loads(hist_path.read_text()))
+                                if decision.status == "AUTO-APPROVED":
+                                    d_card = "decision-card-pass"
+                                    d_badge = "badge-pass"
+                                elif decision.status == "HOLD FOR REVIEW":
+                                    d_card = "decision-card-warn"
+                                    d_badge = "badge-warn"
+                                else:
+                                    d_card = "decision-card-fail"
+                                    d_badge = "badge-fail"
+
+                                st.markdown(
+                                    f"""
+                                    <div class="{d_card}">
+                                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.55rem;">
+                                            <span style="font-weight:600; font-size:0.95rem;">Final Disposition</span>
+                                            <span class="badge {d_badge}">{decision.status}</span>
+                                        </div>
+                                        <div style="font-size:0.84rem; color:#202124; margin-bottom:0.45rem;">{decision.decision_reason}</div>
+                                        <div style="font-size:0.79rem; color:#5f6368;">Routing Queue: <strong>{decision.routing_queue}</strong></div>
+                                    </div>
+                                    """,
+                                    unsafe_allow_html=True,
+                                )
+
+                                if decision.vendor_email_draft:
+                                    with st.expander("Auto-Generated Vendor Resolution Email Draft"):
+                                        st.text_area(
+                                            "Ready to send to vendor billing contact",
+                                            value=decision.vendor_email_draft,
+                                            height=180,
+                                            label_visibility="collapsed",
+                                        )
+
+                                act1, act2, act3 = st.columns(3)
+                                if act1.button("Approve & Post to ERP", use_container_width=True):
+                                    decision.status = "AUTO-APPROVED"
+                                    decision.routing_queue = "ERP Payment Scheduled (Manual Sign-Off)"
+                                    decision.decision_reason = f"Manually approved by AP Analyst ({packet.run_id})."
+                                    st.session_state.manual_overrides[packet.sha256_hash] = decision
+                                    log_run_to_history(packet, inv, decision, override_by="AP_ANALYST")
+                                    st.rerun()
+
+                                if act2.button("Reject Invoice", use_container_width=True):
+                                    decision.status = "REJECTED"
+                                    decision.routing_queue = "Vendor Rejection Notice"
+                                    decision.decision_reason = f"Manually rejected by AP Analyst ({packet.run_id})."
+                                    st.session_state.manual_overrides[packet.sha256_hash] = decision
+                                    log_run_to_history(packet, inv, decision, override_by="AP_ANALYST")
+                                    st.rerun()
+
+                                if act3.button("Record Audit Log", use_container_width=True):
+                                    log_run_to_history(packet, inv, decision)
+                                    st.toast(f"Saved {packet.run_id} to data/run_history.json")
+
+                        with st.expander("View Raw Structured JSON Payload"):
+                            st.json(inv.model_dump())
+
+with tab_audit:
+    st.markdown('<div class="section-label">Operational AP Telemetry & Immutable Audit Trail</div>', unsafe_allow_html=True)
+    hist_path = Path("data/run_history.json")
+    records = json.loads(hist_path.read_text()) if hist_path.exists() else []
+
+    total_runs = len(records)
+    approved_runs = sum(1 for r in records if r.get("status") in ("AUTO-APPROVED", "APPROVED"))
+    blocked_runs = sum(1 for r in records if r.get("status") in ("REJECTED", "HOLD FOR REVIEW"))
+    protected_val = sum(
+        float(r.get("total_amount", 0.0))
+        for r in records
+        if r.get("status") in ("REJECTED", "HOLD FOR REVIEW")
+    )
+    stp_rate = int((approved_runs / total_runs) * 100) if total_runs > 0 else 0
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.markdown(
+        f'<div class="kpi-card"><div class="kpi-title">Total Audit Runs</div><div class="kpi-val">{total_runs}</div></div>',
+        unsafe_allow_html=True,
+    )
+    k2.markdown(
+        f'<div class="kpi-card"><div class="kpi-title">Touchless / Approved Rate</div><div class="kpi-val">{stp_rate}%</div></div>',
+        unsafe_allow_html=True,
+    )
+    k3.markdown(
+        f'<div class="kpi-card"><div class="kpi-title">Exceptions / Fraud Held</div><div class="kpi-val">{blocked_runs}</div></div>',
+        unsafe_allow_html=True,
+    )
+    k4.markdown(
+        f'<div class="kpi-card"><div class="kpi-title">Spend Protected</div><div class="kpi-val">${protected_val:,.2f}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+    st.markdown('<div class="section-label" style="margin-top:1.4rem;">Persisted Ledger History (data/run_history.json)</div>', unsafe_allow_html=True)
+    if records:
+        table_data = [
+            {
+                "Run ID": r.get("run_id"),
+                "Timestamp": r.get("timestamp"),
+                "Vendor": r.get("vendor_name"),
+                "Invoice #": r.get("invoice_number"),
+                "PO #": r.get("po_number") or "N/A",
+                "Amount": f"{r.get('currency', 'USD')} {float(r.get('total_amount', 0)):,.2f}",
+                "Disposition": r.get("status"),
+                "Reason": r.get("decision_reason"),
+            }
+            for r in reversed(records)
+        ]
+        st.dataframe(table_data, use_container_width=True, hide_index=True)
+    else:
+        st.info("No audit records logged yet.")

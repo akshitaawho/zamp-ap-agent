@@ -7,6 +7,24 @@ from pydantic import BaseModel, Field
 from stage2_extract import ExtractedInvoice
 
 
+class POLineItem(BaseModel):
+    description: str
+    quantity: float
+    unit_price: float
+    line_total: float
+
+
+class PurchaseOrder(BaseModel):
+    po_number: str
+    vendor_name: str
+    currency: str = "USD"
+    status: str = "OPEN"
+    subtotal: float
+    tax_amount: float = 0.0
+    total_amount: float
+    line_items: list[POLineItem] = Field(default_factory=list)
+
+
 class MatchResult(BaseModel):
     is_semantic_duplicate: bool = False
     duplicate_run_id: Optional[str] = None
@@ -14,7 +32,7 @@ class MatchResult(BaseModel):
 
     po_found: bool = False
     match_method: str = "NONE"  # "EXACT_PO", "VENDOR_AMOUNT_FALLBACK", or "NONE"
-    matched_po: Optional[dict] = None
+    matched_po: Optional[PurchaseOrder] = None
     po_status: Optional[str] = None
 
     vendor_match_score: float = 0.0
@@ -22,44 +40,11 @@ class MatchResult(BaseModel):
     match_flags: list[str] = Field(default_factory=list)
 
 
-def get_po_total(po: dict) -> float:
-    for key in (
-        "total_amount",
-        "po_total",
-        "po_total_amount",
-        "authorized_total",
-        "authorized_amount",
-        "grand_total",
-        "amount",
-        "total",
-    ):
-        if key in po and po[key] is not None:
-            return float(po[key])
-    items = get_po_items(po)
-    subtotal = 0.0
-    for i in items:
-        line_val = i.get("line_total") or i.get("total") or i.get("amount")
-        if line_val is None:
-            qty = float(i.get("quantity", i.get("qty", 0)))
-            price = float(i.get("unit_price", i.get("price", 0)))
-            line_val = qty * price
-        subtotal += float(line_val)
-    tax = float(po.get("tax_amount", po.get("tax", 0.0)))
-    return round(subtotal + tax, 2)
-
-
-def get_po_items(po: dict) -> list[dict]:
-    for key in ("line_items", "items", "authorized_items", "lines"):
-        if key in po and isinstance(po[key], list):
-            return po[key]
-    return []
-
-
 def _normalize_text(text: Optional[str]) -> str:
     if not text:
         return ""
     cleaned = re.sub(r"[^a-z0-9\s]", "", text.lower())
-    for suffix in ["inc", "ltd", "llc", "corp", "co", "services", "supply"]:
+    for suffix in ["inc", "ltd", "llc", "corp", "co", "services", "supply", "gmbh"]:
         cleaned = re.sub(rf"\b{suffix}\b", "", cleaned)
     return " ".join(cleaned.split())
 
@@ -91,19 +76,19 @@ def run_stage3_match(
     hist_file = Path(history_path)
     if hist_file.exists():
         try:
-            with open(hist_file, "r") as f:
-                history = json.load(f)
-
+            history = json.loads(hist_file.read_text())
             inv_num_norm = _normalize_id(invoice.invoice_number)
             for record in history:
                 rec_inv_norm = _normalize_id(record.get("invoice_number"))
                 rec_total = float(record.get("total_amount", 0.0))
                 vendor_sim = _vendor_similarity(invoice.vendor_name, record.get("vendor_name", ""))
 
-                same_inv_num = bool(inv_num_norm and inv_num_norm == rec_inv_norm)
-                same_amount = abs(invoice.total_amount - rec_total) <= 0.01
-
-                if same_inv_num and vendor_sim >= 0.80 and same_amount:
+                if (
+                    inv_num_norm
+                    and inv_num_norm == rec_inv_norm
+                    and vendor_sim >= 0.80
+                    and abs(invoice.total_amount - rec_total) <= 0.01
+                ):
                     result.is_semantic_duplicate = True
                     result.duplicate_run_id = record.get("run_id")
                     result.duplicate_reason = (
@@ -115,37 +100,35 @@ def run_stage3_match(
         except Exception as e:
             return None, f"Failed to read run history: {e}"
 
-    # 2. Load ERP Purchase Orders
+    # 2. Load & Validate Canonical ERP Purchase Orders
     po_file = Path(po_path)
     if not po_file.exists():
         return None, f"ERP Purchase Order ledger not found at {po_path}"
 
     try:
-        with open(po_file, "r") as f:
-            purchase_orders = json.load(f)
+        raw_pos = json.loads(po_file.read_text())
+        purchase_orders = [PurchaseOrder.model_validate(item) for item in raw_pos]
     except Exception as e:
-        return None, f"Failed to parse purchase orders: {e}"
+        return None, f"Failed to validate ERP purchase orders schema: {e}"
 
     # 3. Primary Lookup: Exact PO Number Match
-    matched_po = None
+    matched_po: Optional[PurchaseOrder] = None
     inv_po_norm = _normalize_id(invoice.po_number)
 
     if inv_po_norm:
         for po in purchase_orders:
-            if _normalize_id(po.get("po_number")) == inv_po_norm:
+            if _normalize_id(po.po_number) == inv_po_norm:
                 matched_po = po
                 result.match_method = "EXACT_PO"
                 break
 
-    # 4. Fallback Lookup: Vendor + Total Amount Inference when PO is missing on invoice
+    # 4. Fallback Lookup: Vendor + Total Amount Inference when PO is missing
     if matched_po is None:
-        best_candidate = None
+        best_candidate: Optional[PurchaseOrder] = None
         best_score = 0.0
         for po in purchase_orders:
-            sim = _vendor_similarity(invoice.vendor_name, po.get("vendor_name", ""))
-            po_total = get_po_total(po)
-            amount_match = abs(invoice.total_amount - po_total) <= 0.01
-            if sim >= 0.80 and amount_match and sim > best_score:
+            sim = _vendor_similarity(invoice.vendor_name, po.vendor_name)
+            if sim >= 0.80 and abs(invoice.total_amount - po.total_amount) <= 0.01 and sim > best_score:
                 best_candidate = po
                 best_score = sim
 
@@ -153,32 +136,29 @@ def run_stage3_match(
             matched_po = best_candidate
             result.match_method = "VENDOR_AMOUNT_FALLBACK"
             result.match_flags.append(
-                f"PO missing on invoice — inferred {matched_po.get('po_number')} via vendor & total match"
+                f"PO missing on invoice — inferred {matched_po.po_number} via vendor & total match"
             )
 
     # 5. Populate PO & Vendor Verification Telemetry
     if matched_po is None:
         result.po_found = False
-        if not invoice.po_number:
-            result.match_flags.append("MISSING_PO_REFERENCE")
-        else:
-            result.match_flags.append(f"PO_NOT_FOUND ({invoice.po_number})")
+        result.match_flags.append("MISSING_PO_REFERENCE" if not invoice.po_number else f"PO_NOT_FOUND ({invoice.po_number})")
         return result, None
 
     result.po_found = True
     result.matched_po = matched_po
-    result.po_status = matched_po.get("status", "UNKNOWN")
+    result.po_status = matched_po.status
 
-    sim_score = _vendor_similarity(invoice.vendor_name, matched_po.get("vendor_name", ""))
+    sim_score = _vendor_similarity(invoice.vendor_name, matched_po.vendor_name)
     result.vendor_match_score = sim_score
     result.vendor_verified = sim_score >= 0.80
 
     if not result.vendor_verified:
         result.match_flags.append(
-            f"VENDOR_MISMATCH (Invoice: '{invoice.vendor_name}' vs PO: '{matched_po.get('vendor_name')}')"
+            f"VENDOR_MISMATCH (Invoice: '{invoice.vendor_name}' vs PO: '{matched_po.vendor_name}')"
         )
 
     if result.po_status != "OPEN":
-        result.match_flags.append(f"PO_ALREADY_{result.po_status} ({matched_po.get('po_number')})")
+        result.match_flags.append(f"PO_ALREADY_{result.po_status} ({matched_po.po_number})")
 
     return result, None

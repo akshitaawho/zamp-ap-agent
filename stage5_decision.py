@@ -37,7 +37,7 @@ def run_stage5_decision(
     match: MatchResult,
     validation: ValidationResult,
 ) -> FinalDecision:
-    po_num = match.matched_po.get("po_number") if match.matched_po else invoice.po_number
+    po_num = match.matched_po.po_number if match.matched_po else invoice.po_number
 
     # Priority 1: Hard Rejections (Fraud / Duplicate / Closed PO / Currency Mismatch / Vendor Mismatch)
     if packet.is_exact_duplicate:

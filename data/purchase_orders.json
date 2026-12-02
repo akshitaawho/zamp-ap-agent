@@ -2,86 +2,90 @@
   {
     "po_number": "PO-2026-101",
     "vendor_name": "Apex Cloud Services Inc.",
-    "vendor_id": "VND-001",
-    "status": "OPEN",
     "currency": "USD",
-    "items": [
+    "status": "OPEN",
+    "subtotal": 4100.0,
+    "tax_amount": 410.0,
+    "total_amount": 4510.0,
+    "line_items": [
       {
         "description": "Dedicated GPU Compute Cluster (Monthly)",
-        "qty": 2,
-        "unit_price": 1800.0
+        "quantity": 2,
+        "unit_price": 1800.0,
+        "line_total": 3600.0
       },
       {
         "description": "Enterprise S3 Backup Storage (10TB)",
-        "qty": 1,
-        "unit_price": 500.0
+        "quantity": 1,
+        "unit_price": 500.0,
+        "line_total": 500.0
       }
-    ],
-    "expected_tax": 410.0,
-    "total_approved_amount": 4510.0,
-    "remaining_balance": 4510.0
+    ]
   },
   {
     "po_number": "PO-2026-104",
     "vendor_name": "Northstar Logistics Corp",
-    "vendor_id": "VND-002",
-    "status": "OPEN",
     "currency": "USD",
-    "items": [
+    "status": "OPEN",
+    "subtotal": 5000.0,
+    "tax_amount": 0.0,
+    "total_amount": 5000.0,
+    "line_items": [
       {
         "description": "Heavy-Duty Pallet Crates (Model X4)",
-        "qty": 100,
-        "unit_price": 50.0
+        "quantity": 100,
+        "unit_price": 50.0,
+        "line_total": 5000.0
       }
-    ],
-    "expected_tax": 0.0,
-    "total_approved_amount": 5000.0,
-    "remaining_balance": 5000.0
+    ]
   },
   {
     "po_number": "PO-2026-108",
     "vendor_name": "Metro Packaging Co.",
-    "vendor_id": "VND-003",
-    "status": "OPEN",
     "currency": "USD",
-    "items": [
+    "status": "OPEN",
+    "subtotal": 1200.0,
+    "tax_amount": 96.0,
+    "total_amount": 1296.0,
+    "line_items": [
       {
         "description": "Custom Branded Shipping Boxes (Bundle of 500)",
-        "qty": 4,
-        "unit_price": 250.0
+        "quantity": 4,
+        "unit_price": 250.0,
+        "line_total": 1000.0
       },
       {
         "description": "Biodegradable Void Fill Packing Peanuts",
-        "qty": 2,
-        "unit_price": 100.0
+        "quantity": 2,
+        "unit_price": 100.0,
+        "line_total": 200.0
       }
-    ],
-    "expected_tax": 96.0,
-    "total_approved_amount": 1296.0,
-    "remaining_balance": 1296.0
+    ]
   },
   {
     "po_number": "PO-2026-112",
     "vendor_name": "Summit Office Supply Ltd",
-    "vendor_id": "VND-004",
-    "status": "CLOSED",
     "currency": "USD",
-    "items": [
+    "status": "CLOSED",
+    "subtotal": 1600.0,
+    "tax_amount": 128.0,
+    "total_amount": 1728.0,
+    "line_items": [
       {
         "description": "Ergonomic Mesh Task Chairs",
-        "qty": 5,
-        "unit_price": 320.0
+        "quantity": 5,
+        "unit_price": 320.0,
+        "line_total": 1600.0
       }
-    ],
-    "expected_tax": 128.0,
-    "total_approved_amount": 1728.0,
-    "remaining_balance": 0.0
+    ]
   },
   {
     "po_number": "PO-2026-115",
     "vendor_name": "Vanguard Cyber Defense GmbH",
     "currency": "USD",
     "status": "OPEN",
+    "subtotal": 3200.0,
+    "tax_amount": 0.0,
     "total_amount": 3200.0,
     "line_items": [
       {

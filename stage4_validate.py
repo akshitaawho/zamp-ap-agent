@@ -3,7 +3,7 @@ from difflib import SequenceMatcher
 from typing import Optional
 from pydantic import BaseModel, Field
 from stage2_extract import ExtractedInvoice
-from stage3_match import MatchResult, get_po_items, get_po_total
+from stage3_match import MatchResult
 
 TOLERANCE_PCT = 2.0
 
@@ -136,10 +136,9 @@ def run_stage4_validate(
         return res, None
 
     po = match.matched_po
-    po_curr = (po.get("currency") or "USD").upper().strip()
+    po_curr = po.currency.upper().strip()
     res.po_currency = po_curr
 
-    # Currency Integrity Check (prevents EUR vs USD silent overpayment)
     if inv_curr != po_curr:
         res.currency_valid = False
         res.within_tolerance = False
@@ -149,24 +148,23 @@ def run_stage4_validate(
                 rule_name="Currency & FX Integrity",
                 passed=False,
                 severity="FAIL",
-                detail=f"Invoice billed in {inv_curr} but ERP PO {po.get('po_number')} is denominated in {po_curr}.",
+                detail=f"Invoice billed in {inv_curr} but ERP PO {po.po_number} is denominated in {po_curr}.",
             )
         )
         return res, None
-    else:
-        res.checks.append(
-            PolicyCheck(
-                rule_name="Currency & FX Integrity",
-                passed=True,
-                severity="PASS",
-                detail=f"Invoice currency ({inv_curr}) matches ERP PO currency ({po_curr}).",
-            )
-        )
 
-    po_total = get_po_total(po)
-    res.po_total = po_total
-    res.variance_amount = round(invoice.total_amount - po_total, 2)
-    res.variance_pct = round((res.variance_amount / po_total) * 100, 2) if po_total > 0 else 0.0
+    res.checks.append(
+        PolicyCheck(
+            rule_name="Currency & FX Integrity",
+            passed=True,
+            severity="PASS",
+            detail=f"Invoice currency ({inv_curr}) matches ERP PO currency ({po_curr}).",
+        )
+    )
+
+    res.po_total = po.total_amount
+    res.variance_amount = round(invoice.total_amount - po.total_amount, 2)
+    res.variance_pct = round((res.variance_amount / po.total_amount) * 100, 2) if po.total_amount > 0 else 0.0
 
     if res.variance_amount < -0.01:
         res.is_partial_delivery = True
@@ -179,7 +177,7 @@ def run_stage4_validate(
                 severity="WARN",
                 detail=(
                     f"Partial billing detected: Invoice {inv_curr} {invoice.total_amount:,.2f} vs "
-                    f"PO {po_curr} {po_total:,.2f} ({po_curr} {abs(res.variance_amount):,.2f} remaining)."
+                    f"PO {po_curr} {po.total_amount:,.2f} ({po_curr} {abs(res.variance_amount):,.2f} remaining)."
                 ),
             )
         )
@@ -205,23 +203,21 @@ def run_stage4_validate(
                 passed=False,
                 severity="FAIL",
                 detail=(
-                    f"Invoice {inv_curr} {invoice.total_amount:,.2f} exceeds PO {po_curr} {po_total:,.2f} by "
+                    f"Invoice {inv_curr} {invoice.total_amount:,.2f} exceeds PO {po_curr} {po.total_amount:,.2f} by "
                     f"{inv_curr} {res.variance_amount:,.2f} (+{res.variance_pct:.2f}% > {TOLERANCE_PCT:.1f}% limit)."
                 ),
             )
         )
 
     # 5. Line-Item Authorization Audit
-    po_items = get_po_items(po)
     unapproved_lines = []
     qty_shortfalls = []
 
     for inv_item in invoice.line_items:
         best_po_item = None
         best_sim = 0.0
-        for p_item in po_items:
-            p_desc = p_item.get("description") or p_item.get("item") or p_item.get("name") or ""
-            sim = _desc_similarity(inv_item.description, p_desc)
+        for p_item in po.line_items:
+            sim = _desc_similarity(inv_item.description, p_item.description)
             if sim > best_sim:
                 best_sim = sim
                 best_po_item = p_item
@@ -229,15 +225,13 @@ def run_stage4_validate(
         if best_po_item is None or best_sim < 0.55:
             unapproved_lines.append(f"{inv_item.description} ({inv_curr} {inv_item.line_total:,.2f})")
         else:
-            po_qty = float(best_po_item.get("quantity", best_po_item.get("qty", 0)))
-            po_unit = float(best_po_item.get("unit_price", best_po_item.get("price", 0)))
-            if abs(inv_item.unit_price - po_unit) > 0.01:
+            if abs(inv_item.unit_price - best_po_item.unit_price) > 0.01:
                 unapproved_lines.append(
-                    f"Unit price mismatch on '{inv_item.description}': billed {inv_item.unit_price:,.2f} vs PO {po_unit:,.2f}"
+                    f"Unit price mismatch on '{inv_item.description}': billed {inv_item.unit_price:,.2f} vs PO {best_po_item.unit_price:,.2f}"
                 )
-            elif inv_item.quantity < po_qty:
+            elif inv_item.quantity < best_po_item.quantity:
                 qty_shortfalls.append(
-                    f"{inv_item.description}: billed {int(inv_item.quantity)} of {int(po_qty)} ordered units"
+                    f"{inv_item.description}: billed {int(inv_item.quantity)} of {int(best_po_item.quantity)} ordered units"
                 )
 
     res.unmatched_line_items = unapproved_lines
