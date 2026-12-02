@@ -13,6 +13,22 @@ class FinalDecision(BaseModel):
     routing_queue: str
     decision_reason: str
     triggered_rules: list[str] = Field(default_factory=list)
+    vendor_email_draft: Optional[str] = None
+
+
+def _build_vendor_draft(invoice: ExtractedInvoice, po_num: Optional[str], issue_summary: str, action_required: str) -> str:
+    po_ref = po_num or "N/A"
+    return (
+        f"Subject: Action Required: Invoice {invoice.invoice_number} (PO: {po_ref}) — Payment Hold Notice\n\n"
+        f"Dear {invoice.vendor_name} Billing Team,\n\n"
+        f"We have completed automated intake and 2-way verification for Invoice {invoice.invoice_number} "
+        f"({invoice.currency} {invoice.total_amount:,.2f}). Payment is currently paused due to the following policy exception:\n\n"
+        f"• Finding: {issue_summary}\n"
+        f"• Required Next Step: {action_required}\n\n"
+        f"Please reply directly with the updated documentation so we can release this invoice for Net 30 settlement.\n\n"
+        f"Best regards,\n"
+        f"Accounts Payable Operations"
+    )
 
 
 def run_stage5_decision(
@@ -21,13 +37,9 @@ def run_stage5_decision(
     match: MatchResult,
     validation: ValidationResult,
 ) -> FinalDecision:
-    """
-    Deterministic AP decision engine:
-    - REJECTED: Binary/semantic duplicates, closed POs, arithmetic errors, or vendor mismatches.
-    - HOLD FOR REVIEW: Over-tolerance variances (>2%), unauthorized surcharges, partial deliveries, missing POs, or low OCR confidence.
-    - AUTO-APPROVED: Clean 2-way match on an OPEN PO within <=2% tolerance and >=85% OCR confidence.
-    """
-    # Priority 1: Hard Rejections (Fraud / Duplicate / Closed PO / Vendor Mismatch)
+    po_num = match.matched_po.get("po_number") if match.matched_po else invoice.po_number
+
+    # Priority 1: Hard Rejections (Fraud / Duplicate / Closed PO / Currency Mismatch / Vendor Mismatch)
     if packet.is_exact_duplicate:
         return FinalDecision(
             status="REJECTED",
@@ -37,19 +49,69 @@ def run_stage5_decision(
         )
 
     if match.is_semantic_duplicate:
+        reason = match.duplicate_reason or f"Semantic duplicate of {match.duplicate_run_id}."
         return FinalDecision(
             status="REJECTED",
             routing_queue="Duplicate Prevention Block",
-            decision_reason=match.duplicate_reason or f"Semantic duplicate of {match.duplicate_run_id}.",
+            decision_reason=reason,
             triggered_rules=match.match_flags,
+            vendor_email_draft=_build_vendor_draft(
+                invoice,
+                po_num,
+                f"Duplicate submission detected ({reason}).",
+                "No action needed if submitted in error; otherwise provide a distinct invoice reference.",
+            ),
+        )
+
+    if not validation.remittance_safe:
+        reason = (
+            f"Unverified bank/remittance change requested on invoice ({invoice.remittance_bank_info or 'new account details'}). "
+            "Blocked under Business Email Compromise (BEC) fraud controls."
+        )
+        return FinalDecision(
+            status="HOLD FOR REVIEW",
+            routing_queue="Treasury & Fraud Compliance Hold",
+            decision_reason=reason,
+            triggered_rules=validation.validation_flags,
+            vendor_email_draft=_build_vendor_draft(
+                invoice,
+                po_num,
+                "Invoice contains updated remittance/bank instructions not verified in our Vendor Master.",
+                "Complete our out-of-band Treasury bank verification call before funds can be disbursed.",
+            ),
+        )
+
+    if not validation.currency_valid:
+        reason = (
+            f"Currency mismatch: Invoice billed in {validation.invoice_currency} "
+            f"against {validation.po_currency}-denominated PO {po_num}."
+        )
+        return FinalDecision(
+            status="REJECTED",
+            routing_queue="FX / Currency Billing Correction",
+            decision_reason=reason,
+            triggered_rules=validation.validation_flags,
+            vendor_email_draft=_build_vendor_draft(
+                invoice,
+                po_num,
+                reason,
+                f"Re-issue Invoice {invoice.invoice_number} in {validation.po_currency} to match the governing Purchase Order.",
+            ),
         )
 
     if match.po_found and match.po_status == "CLOSED":
+        reason = f"Referenced PO {po_num} is already CLOSED in ERP."
         return FinalDecision(
             status="REJECTED",
             routing_queue="Vendor Dispute / Closed PO",
-            decision_reason=f"Referenced PO {match.matched_po.get('po_number')} is already CLOSED in ERP.",
+            decision_reason=reason,
             triggered_rules=match.match_flags,
+            vendor_email_draft=_build_vendor_draft(
+                invoice,
+                po_num,
+                reason,
+                "Confirm the active OPEN Purchase Order number with your Zamp procurement contact.",
+            ),
         )
 
     if match.po_found and not match.vendor_verified:
@@ -61,11 +123,18 @@ def run_stage5_decision(
         )
 
     if not validation.math_valid:
+        reason = "Invoice line items and tax do not sum to the stated total amount."
         return FinalDecision(
             status="REJECTED",
             routing_queue="Vendor Billing Correction",
-            decision_reason="Invoice line items and tax do not sum to the stated total amount.",
+            decision_reason=reason,
             triggered_rules=validation.validation_flags,
+            vendor_email_draft=_build_vendor_draft(
+                invoice,
+                po_num,
+                reason,
+                "Submit a corrected invoice with reconciled line-item and tax totals.",
+            ),
         )
 
     # Priority 2: Human-in-the-Loop Exceptions (Hold for Review)
@@ -75,6 +144,12 @@ def run_stage5_decision(
             routing_queue="Procurement / Non-PO Coding",
             decision_reason="No matching Purchase Order found in ERP. Requires cost-center owner approval.",
             triggered_rules=match.match_flags + validation.validation_flags,
+            vendor_email_draft=_build_vendor_draft(
+                invoice,
+                None,
+                "No valid Purchase Order reference was found on the invoice.",
+                "Provide the authorized Zamp PO number so we can complete 2-way matching.",
+            ),
         )
 
     if not validation.within_tolerance or validation.unmatched_line_items:
@@ -83,20 +158,27 @@ def run_stage5_decision(
             reasons.append(f"exceeds 2.0% tolerance (+{validation.variance_pct:.2f}%)")
         if validation.unmatched_line_items:
             reasons.append("contains unauthorized line-item charges")
+        summary = f"Invoice {' and '.join(reasons)}."
         return FinalDecision(
             status="HOLD FOR REVIEW",
             routing_queue="AP Exception & Buyer Approval",
-            decision_reason=f"Invoice {' and '.join(reasons)}. Routed to buyer for variance sign-off.",
+            decision_reason=f"{summary} Routed to buyer for variance sign-off.",
             triggered_rules=validation.validation_flags,
+            vendor_email_draft=_build_vendor_draft(
+                invoice,
+                po_num,
+                f"{summary} ({'; '.join(validation.unmatched_line_items)})",
+                "Issue a revised invoice removing unapproved charges or submit a Credit Memo for the variance.",
+            ),
         )
 
-    if validation.is_partial_delivery:
+    if validation.is_partial_delivery or "PARTIAL_QUANTITY_BILLED" in validation.validation_flags:
         return FinalDecision(
             status="HOLD FOR REVIEW",
             routing_queue="Receiving / Partial Shipment Queue",
             decision_reason=(
-                f"Partial delivery billed (${invoice.total_amount:,.2f} of ${validation.po_total:,.2f} PO). "
-                "Hold for warehouse GRN confirmation; keep PO OPEN."
+                f"Partial delivery billed ({validation.invoice_currency} {invoice.total_amount:,.2f} of "
+                f"{validation.po_currency} {validation.po_total:,.2f} PO). Hold for warehouse GRN confirmation; keep PO OPEN."
             ),
             triggered_rules=validation.validation_flags,
         )
@@ -110,15 +192,14 @@ def run_stage5_decision(
         )
 
     # Priority 3: Straight-Through Processing (Auto-Approved)
-    po_num = match.matched_po.get("po_number")
     return FinalDecision(
         status="AUTO-APPROVED",
         routing_queue="ERP Payment Scheduled (Net 30)",
         decision_reason=(
-            f"Exact 2-way match against {po_num} within +2.0% policy tolerance "
-            f"(variance ${validation.variance_amount:+,.2f}). Cleared for straight-through payment."
+            f"Exact 2-way match against {po_num} ({validation.po_currency}) within +2.0% policy tolerance "
+            f"(variance {validation.invoice_currency} {validation.variance_amount:+,.2f}). Cleared for straight-through payment."
         ),
-        triggered_rules=["2_WAY_MATCH_PASS", "WITHIN_TOLERANCE", "HIGH_OCR_CONFIDENCE"],
+        triggered_rules=["2_WAY_MATCH_PASS", "CURRENCY_MATCH", "REMITTANCE_VERIFIED"],
     )
 
 
@@ -129,7 +210,6 @@ def log_run_to_history(
     override_by: Optional[str] = None,
     history_path: str = "data/run_history.json",
 ) -> None:
-    """Appends or updates an immutable audit record in data/run_history.json."""
     path = Path(history_path)
     history = []
     if path.exists():
@@ -147,6 +227,7 @@ def log_run_to_history(
         "vendor_name": invoice.vendor_name,
         "invoice_number": invoice.invoice_number,
         "po_number": invoice.po_number,
+        "currency": invoice.currency,
         "total_amount": invoice.total_amount,
         "status": decision.status,
         "decision_reason": decision.decision_reason,
@@ -154,7 +235,6 @@ def log_run_to_history(
     if override_by:
         record["human_override"] = override_by
 
-    # Avoid duplicating the same run_id if user clicks action buttons multiple times
     history = [r for r in history if r.get("run_id") != packet.run_id]
     history.append(record)
 

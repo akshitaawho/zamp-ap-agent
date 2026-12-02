@@ -19,7 +19,7 @@ st.markdown(
     .block-container {
         padding-top: 2rem;
         padding-bottom: 2.5rem;
-        max-width: 1340px;
+        max-width: 1360px;
     }
     .header-sub {
         color: #5f6368;
@@ -85,15 +85,16 @@ st.markdown(
 
 st.markdown("### Accounts Payable — Invoice Processing Workbench")
 st.markdown(
-    '<div class="header-sub">Automated 2-Way PO Matching, Policy Verification & Exception Routing</div>',
+    '<div class="header-sub">Automated 2-Way PO Matching, Fraud & FX Controls, Policy Verification & Exception Routing</div>',
     unsafe_allow_html=True,
 )
 
 SAMPLES = {
-    "Case 01: Standard Match (Apex Cloud)": "sample_invoices/1_happy_path_apex_cloud.pdf",
-    "Case 02: Partial Delivery (Northstar)": "sample_invoices/2_partial_delivery_northstar.pdf",
-    "Case 03: Surcharge Variance (Metro)": "sample_invoices/3_hidden_surcharge_metro.pdf",
-    "Case 04: Scanned Duplicate (Summit)": "sample_invoices/4_scanned_duplicate_summit.pdf",
+    "Case 01: Standard Match": "sample_invoices/1_happy_path_apex_cloud.pdf",
+    "Case 02: Partial Delivery": "sample_invoices/2_partial_delivery_northstar.pdf",
+    "Case 03: Surcharge Variance": "sample_invoices/3_hidden_surcharge_metro.pdf",
+    "Case 04: Scanned Duplicate": "sample_invoices/4_scanned_duplicate_summit.pdf",
+    "Case 05: FX & Bank Fraud": "sample_invoices/5_currency_remittance_fraud.pdf",
 }
 
 if "selected_file" not in st.session_state:
@@ -104,7 +105,7 @@ if "manual_overrides" not in st.session_state:
     st.session_state.manual_overrides = {}
 
 st.markdown('<div class="section-label">Document Source</div>', unsafe_allow_html=True)
-cols = st.columns(4)
+cols = st.columns(5)
 for idx, (label, path_str) in enumerate(SAMPLES.items()):
     if cols[idx].button(label, use_container_width=True):
         p = Path(path_str)
@@ -134,7 +135,7 @@ else:
 
         with left_col:
             st.markdown('<div class="section-label">Source Document</div>', unsafe_allow_html=True)
-            st.pdf(file_bytes, height=900)
+            st.pdf(file_bytes, height=920)
 
         with right_col:
             # --- STAGE 1 ---
@@ -187,6 +188,7 @@ else:
                     conf_pct = int(inv.confidence_score * 100)
                     conf_class = "badge-pass" if conf_pct >= 90 else "badge-warn"
                     po_display = inv.po_number if inv.po_number else "MISSING"
+                    bank_flag = "CHANGE REQUESTED" if inv.bank_change_requested else (inv.remittance_bank_info or "Standard / Unchanged")
 
                     st.markdown(
                         f"""
@@ -199,7 +201,8 @@ else:
                                 <tr><td style="color:#5f6368; padding:2px 0;">Invoice Number</td><td style="font-family:monospace; text-align:right;">{inv.invoice_number}</td></tr>
                                 <tr><td style="color:#5f6368; padding:2px 0;">Invoice Date</td><td style="text-align:right;">{inv.invoice_date or "N/A"}</td></tr>
                                 <tr><td style="color:#5f6368; padding:2px 0;">PO Reference</td><td style="font-family:monospace; text-align:right;">{po_display}</td></tr>
-                                <tr><td style="color:#5f6368; padding:2px 0;">Subtotal / Tax / Total</td><td style="font-weight:600; text-align:right;">${inv.subtotal:,.2f} / ${inv.tax_amount:,.2f} / ${inv.total_amount:,.2f}</td></tr>
+                                <tr><td style="color:#5f6368; padding:2px 0;">Subtotal / Tax / Total</td><td style="font-weight:600; text-align:right;">{inv.currency} {inv.subtotal:,.2f} / {inv.tax_amount:,.2f} / {inv.total_amount:,.2f}</td></tr>
+                                <tr><td style="color:#5f6368; padding:2px 0;">Remittance Control</td><td style="text-align:right;">{bank_flag}</td></tr>
                             </table>
                         </div>
                         """,
@@ -210,8 +213,8 @@ else:
                         {
                             "Description": item.description,
                             "Qty": item.quantity,
-                            "Unit Price": f"${item.unit_price:,.2f}",
-                            "Line Total": f"${item.line_total:,.2f}",
+                            "Unit Price": f"{inv.currency} {item.unit_price:,.2f}",
+                            "Line Total": f"{inv.currency} {item.line_total:,.2f}",
                         }
                         for item in inv.line_items
                     ]
@@ -234,7 +237,8 @@ else:
                             match_badge = '<span class="badge badge-fail">NO MATCHING PO</span>'
 
                         matched_po_num = match_res.matched_po.get("po_number") if match_res.matched_po else "N/A"
-                        matched_po_amt = f"${get_po_total(match_res.matched_po):,.2f}" if match_res.matched_po else "N/A"
+                        po_curr = match_res.matched_po.get("currency", "USD") if match_res.matched_po else ""
+                        matched_po_amt = f"{po_curr} {get_po_total(match_res.matched_po):,.2f}" if match_res.matched_po else "N/A"
                         vendor_sim_pct = f"{int(match_res.vendor_match_score * 100)}%" if match_res.po_found else "N/A"
 
                         st.markdown(
@@ -258,7 +262,7 @@ else:
                             st.error(f"Duplicate Alert: {match_res.duplicate_reason}")
 
                         # --- STAGE 4 ---
-                        st.markdown('<div class="section-label">Stage 4 — Financial & Policy Audit</div>', unsafe_allow_html=True)
+                        st.markdown('<div class="section-label">Stage 4 — Financial, FX & Fraud Policy Audit</div>', unsafe_allow_html=True)
                         val_res, val_err = run_stage4_validate(inv, match_res)
 
                         if val_err:
@@ -287,7 +291,7 @@ else:
                                 f"""
                                 <div class="telemetry-card">
                                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
-                                        <span style="font-weight:600; font-size:0.93rem;">2-Way Audit &amp; Tolerance Rules</span>
+                                        <span style="font-weight:600; font-size:0.93rem;">2-Way Audit, FX &amp; Fraud Controls</span>
                                         {val_badge}
                                     </div>
                                     <table style="width:100%; font-size:0.84rem; border-collapse:collapse;">
@@ -302,7 +306,6 @@ else:
                             st.markdown('<div class="section-label">Stage 5 — Autonomous Routing & Disposition</div>', unsafe_allow_html=True)
                             decision = run_stage5_decision(packet, inv, match_res, val_res)
 
-                            # Apply any manual reviewer override in current session
                             if packet.sha256_hash in st.session_state.manual_overrides:
                                 decision = st.session_state.manual_overrides[packet.sha256_hash]
 
@@ -330,7 +333,15 @@ else:
                                 unsafe_allow_html=True,
                             )
 
-                            # Human-in-the-loop actions & Audit Log persistence
+                            if decision.vendor_email_draft:
+                                with st.expander("Auto-Generated Vendor Resolution Email Draft"):
+                                    st.text_area(
+                                        "Ready to send to vendor billing contact",
+                                        value=decision.vendor_email_draft,
+                                        height=180,
+                                        label_visibility="collapsed",
+                                    )
+
                             act1, act2, act3 = st.columns(3)
                             if act1.button("Approve & Post to ERP", use_container_width=True):
                                 decision.status = "AUTO-APPROVED"

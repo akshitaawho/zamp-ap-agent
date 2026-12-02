@@ -25,17 +25,25 @@ class ExtractedInvoice(BaseModel):
         default=None,
         description="Purchase Order reference (e.g., PO-2026-101). Return null if missing or '[Not Provided]'.",
     )
-    currency: str = Field(default="USD", description="3-letter ISO currency code (e.g., USD)")
+    currency: str = Field(default="USD", description="3-letter ISO currency code (e.g., USD, EUR, GBP)")
     line_items: list[LineItem] = Field(description="All itemized charges, products, services, or surcharges")
     subtotal: float = Field(description="Pre-tax subtotal printed on the invoice")
     tax_amount: float = Field(default=0.0, description="Total tax amount printed on the invoice; 0.0 if none")
     total_amount: float = Field(description="Final total amount due printed on the invoice")
+    remittance_bank_info: Optional[str] = Field(
+        default=None,
+        description="Bank name, IBAN, SWIFT, routing, or account number printed on the invoice if present",
+    )
+    bank_change_requested: bool = Field(
+        default=False,
+        description="True if the invoice mentions updated, new, or changed bank/remittance/wiring instructions",
+    )
     confidence_score: float = Field(
         description="Self-assessed extraction confidence between 0.0 and 1.0 based on legibility and clarity"
     )
     extraction_notes: list[str] = Field(
         default_factory=list,
-        description="Any anomalies noticed while reading: missing PO, blurry scan, handwritten notes, or surcharges",
+        description="Any anomalies noticed while reading: missing PO, blurry scan, bank changes, or surcharges",
     )
 
 
@@ -51,16 +59,14 @@ Extract structured billing data from the attached vendor invoice PDF with strict
 Rules:
 1. Extract EVERY line item individually, including any shipping, fuel, or handling surcharges.
 2. Do NOT calculate or correct math errors — extract the exact numbers printed on the document.
-3. If the Purchase Order (PO) number is blank, missing, or says '[Not Provided]', set po_number to null and add a note in extraction_notes.
-4. For scanned or tilted documents, inspect carefully and reflect legibility in confidence_score (e.g., 0.85-0.95 for clear scans, <0.80 if degraded).
+3. Detect exact currency code (USD, EUR, GBP, INR, etc.) from currency symbols (€, £, $, ₹) or ISO codes.
+4. If the Purchase Order (PO) number is blank, missing, or says '[Not Provided]', set po_number to null and add a note in extraction_notes.
+5. Inspect remittance/payment instructions carefully: extract any bank/routing/account numbers into remittance_bank_info, and set bank_change_requested=true if the document claims bank details were updated or changed.
+6. For scanned or tilted documents, inspect carefully and reflect legibility in confidence_score.
 """
 
 
 def run_stage2_extract(packet: IngestionPacket) -> tuple[Optional[ExtractionResult], Optional[str]]:
-    """
-    Sends the validated PDF bytes from Stage 1 to Gemini 2.5 Flash using Structured Outputs.
-    Returns (ExtractionResult, error_message).
-    """
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None, "GEMINI_API_KEY is missing in your .env file."

@@ -76,5 +76,20 @@
     "expected_tax": 128.0,
     "total_approved_amount": 1728.0,
     "remaining_balance": 0.0
+  },
+  {
+    "po_number": "PO-2026-115",
+    "vendor_name": "Vanguard Cyber Defense GmbH",
+    "currency": "USD",
+    "status": "OPEN",
+    "total_amount": 3200.0,
+    "line_items": [
+      {
+        "description": "Zero-Trust Endpoint Security Licenses",
+        "quantity": 10,
+        "unit_price": 320.0,
+        "line_total": 3200.0
+      }
+    ]
   }
 ]
